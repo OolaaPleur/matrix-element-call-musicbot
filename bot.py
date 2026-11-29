@@ -2480,6 +2480,12 @@ class IntegratedBot:
                 return
             loop = asyncio.get_running_loop()
             async with self._playback_lock:
+                if self._paused_at is not None and (
+                    not self.audio_queue.current or self._current_track_started_at is None
+                ):
+                    # The paused track ended another way (leave, failed track): drop the stale pause
+                    self._paused_at = None
+                    self._paused_wall = None
                 paused = self._paused_at is not None
                 if command == "pause" and not paused:
                     if not self.audio_queue.current or self._current_track_started_at is None:
