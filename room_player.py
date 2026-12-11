@@ -61,6 +61,9 @@ class RoomPlayer:
         self.active_play: dict | None = None
         # monotonic time of the last command for this room (see `idle`).
         self.last_used = time.monotonic()
+        # Other users in the call as the worker last reported them (None = no report yet).
+        self.call_others: Optional[int] = None
+        self._alone_task: Optional[asyncio.Task] = None
 
     # -- helpers -------------------------------------------------------------
 
@@ -156,6 +159,7 @@ class RoomPlayer:
         return True
 
     async def leave(self):
+        self.cancel_alone_timer()
         # The auto-advance timer would otherwise fire after the track's end,
         # pop the next track and post "not joined in this room call".
         self.cancel_auto_advance()
@@ -196,6 +200,7 @@ class RoomPlayer:
     async def shutdown(self):
         """Bot shutdown: cancel everything, close the play for the scrobbler, leave."""
         self.worker.begin_shutdown()
+        self.cancel_alone_timer()
         self.cancel_auto_advance()
         self.cancel_worker_playback_wait()
         self.cancel_background_load()
@@ -827,8 +832,50 @@ class RoomPlayer:
         if failures:
             await self.say("failed_load_from", failures=failures, source_label=source_label, collection_name=collection_name)
 
+    # -- leaving an empty call ---------------------------------------------------
+
+    def cancel_alone_timer(self):
+        task = self._alone_task
+        self._alone_task = None
+        if task and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+    def _on_participants(self, count: int):
+        """The worker's count of other users in the call changed."""
+        self.call_others = count
+        if count > 0 or not self.config.LEAVE_WHEN_ALONE:
+            self.cancel_alone_timer()
+            return
+        if self._alone_task is None or self._alone_task.done():
+            logger.info("Nobody else in the call in %s, leaving in %.0fs unless someone joins",
+                        self.room_id, self.config.LEAVE_WHEN_ALONE_SECONDS)
+            self._alone_task = asyncio.create_task(self._leave_when_alone())
+            self.bot._track_task(self._alone_task)
+
+    async def _leave_when_alone(self):
+        try:
+            await asyncio.sleep(self.config.LEAVE_WHEN_ALONE_SECONDS)
+        except asyncio.CancelledError:
+            return
+        if self._alone_task is asyncio.current_task():
+            self._alone_task = None
+        if self.call_others == 0 and self.in_call:
+            await self.bot.leave_empty_call(self)
+
     async def _on_call_worker_event(self, event: dict):
         event_name = event.get("event")
+
+        if event_name == "participants":
+            count = event.get("count")
+            logger.info("Call participants in %s: %s %s", self.room_id, count, event.get("users"))
+            if isinstance(count, int):
+                self._on_participants(count)
+            return
+
+        if event_name == "worker_exited":
+            # The call is gone until the rejoin, which reports participants again.
+            self.cancel_alone_timer()
+            self.call_others = None
 
         if event_name == "compatibility_notice":
             message = event.get("message")

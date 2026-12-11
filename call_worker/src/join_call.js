@@ -1108,6 +1108,8 @@ class RoomCall {
         this.listeners = [];
         this.chain = Promise.resolve();
         this.closed = false;
+        this.joined = false;
+        this.lastParticipants = null;
     }
 
     run(task) {
@@ -1171,6 +1173,10 @@ class RoomCall {
                 this.log(`rtc memberships: ${describeMemberships(session) || "none"}`);
             });
         }
+        // Who else is in the call (for leaving an empty call). Reported once joined.
+        this.on(session, MatrixRTCSessionEvent.MembershipsChanged, () => {
+            if (this.joined) this.reportParticipants(userId);
+        });
 
         const memberId = `${userId}:${deviceId}`;
         const livekitTransport = {
@@ -1233,6 +1239,18 @@ class RoomCall {
         await this.worker.connectLivekit();
         if (this.closed) throw new Error("left while joining");
         this.emit({ event: "joined", mode: effectiveMembershipMode });
+        this.joined = true;
+        this.reportParticipants(userId);
+    }
+
+    // Other users in the call: session.memberships already drops expired ones.
+    // The bot's own account doesn't count, whatever device.
+    reportParticipants(ownUserId) {
+        if (this.closed || !this.session) return;
+        const users = [...new Set(this.session.memberships.map((m) => m.userId))].filter((u) => u && u !== ownUserId);
+        if (this.lastParticipants === users.join(",")) return;
+        this.lastParticipants = users.join(",");
+        this.emit({ event: "participants", count: users.length, users });
     }
 
     // Leave the call (also after a failed join). Never throws.

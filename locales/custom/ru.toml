@@ -37,6 +37,7 @@
 # failed_join_call = "❌ Не удалось подключиться к звонку в {target}: {exc}"
 # not_currently_call = "ℹ️ Бот сейчас не в звонке"
 # left_element_call = "✅ Бот вышел из звонка"
+# left_call_alone = "ℹ️ Бот вышел из звонка: в нём больше никого не было. Очередь сохранена, `{prefix} join` продолжит её."
 # usage_search_query = "❌ Использование: {prefix} search <запрос>"
 # search_failed = "❌ Поиск не удался: {results}"
 # no_results_found = "❌ Ничего не найдено"

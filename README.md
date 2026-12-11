@@ -201,6 +201,8 @@ Every setting is listed with its default in [`config/config.example.toml`](confi
 | `audio.ytdlp_cookies_file` | unset | Cookies for yt-dlp when YouTube asks to sign in (see [Troubleshooting](#troubleshooting)) |
 | `logging.level` | `"INFO"` | `DEBUG` for troubleshooting; the `LOG_LEVEL` environment variable overrides it |
 | `worker.max_calls` | `1` | Calls the bot can be in at the same time, one per room |
+| `worker.leave_when_alone` | `true` | Leave a call nobody else is in (also when nobody came after `join`); the queue is kept for the next `join` |
+| `worker.leave_when_alone_seconds` | `60` | How long the call has to be empty first |
 | `worker.e2ee` | `"auto"` | Call audio encryption: `auto` = on once the worker device exists, `true` = on and complain in the room if it can't be, `false` = off ([details](docs/e2ee.md#call-audio-e2ee)) |
 
 ### Languages

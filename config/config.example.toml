@@ -66,6 +66,10 @@ e2ee = "auto"
 # Calls the bot can be in at the same time, one per room; each room has its own
 # queue. All calls share one worker process (and its Matrix device).
 max_calls = 1
+# Leave a call nobody else is in after leave_when_alone_seconds (also when nobody
+# came after `join`). The queue stays: `join` picks it up again.
+leave_when_alone = true
+leave_when_alone_seconds = 60
 log_max_bytes = 2000000
 log_backups = 5
 

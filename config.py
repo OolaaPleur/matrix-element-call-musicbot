@@ -74,6 +74,8 @@ class Config:
         "worker.audio_bitrate_kbps": 128,
         "worker.e2ee": "auto",
         "worker.max_calls": 1,
+        "worker.leave_when_alone": True,
+        "worker.leave_when_alone_seconds": 60.0,
         "worker.log_max_bytes": 2_000_000,
         "worker.log_backups": 5,
         "playlist.max_tracks_per_request": 50,
@@ -336,6 +338,15 @@ class Config:
         self.WORKER_MAX_CALLS = max(1, self._get_nonnegative_int(
             "WORKER_MAX_CALLS", "worker", "max_calls", self.DEFAULTS["worker.max_calls"]
         ))
+        # Leave a call nobody else is in after this many seconds (also when nobody
+        # came after `join`); the queue stays for the next `join`.
+        self.LEAVE_WHEN_ALONE = self._get_bool(
+            "LEAVE_WHEN_ALONE", "worker", "leave_when_alone", self.DEFAULTS["worker.leave_when_alone"]
+        )
+        self.LEAVE_WHEN_ALONE_SECONDS = self._get_nonnegative_float(
+            "LEAVE_WHEN_ALONE_SECONDS", "worker", "leave_when_alone_seconds",
+            self.DEFAULTS["worker.leave_when_alone_seconds"],
+        )
         # track_started/track_finished room events for the companion scrobbler bot.
         # Off by default: two extra sends per track count against the homeserver's
         # rate limit, which delays command replies after a few quick skips.
@@ -524,6 +535,8 @@ class Config:
             f"worker.audio_bitrate_kbps = {cls.DEFAULTS['worker.audio_bitrate_kbps']} (0 = LiveKit default)",
             f"worker.e2ee = {cls.DEFAULTS['worker.e2ee']} | true | false",
             f"worker.max_calls = {cls.DEFAULTS['worker.max_calls']} (calls at the same time, one per room)",
+            f"worker.leave_when_alone = {str(cls.DEFAULTS['worker.leave_when_alone']).lower()}",
+            f"worker.leave_when_alone_seconds = {cls.DEFAULTS['worker.leave_when_alone_seconds']}",
             f"worker.log_max_bytes = {cls.DEFAULTS['worker.log_max_bytes']}",
             f"worker.log_backups = {cls.DEFAULTS['worker.log_backups']}",
             f"playlist.max_tracks_per_request = {cls.DEFAULTS['playlist.max_tracks_per_request']}",

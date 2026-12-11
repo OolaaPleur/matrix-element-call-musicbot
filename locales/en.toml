@@ -33,6 +33,7 @@ call_limit_reached = { one = "⚠️ The bot can be in {count} call at a time an
 failed_join_call = "❌ Failed to join call in {target}: {exc}"
 not_currently_call = "ℹ️ Not currently in a call"
 left_element_call = "✅ Left Element Call"
+left_call_alone = "ℹ️ Left the call: nobody else was in it. The queue is kept, `{prefix} join` continues it."
 usage_search_query = "❌ Usage: {prefix} search <query>"
 search_failed = "❌ Search failed: {results}"
 no_results_found = "❌ No results found"

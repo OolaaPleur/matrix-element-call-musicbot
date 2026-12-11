@@ -556,6 +556,21 @@ class IntegratedBot:
         player.last_used = time.monotonic()
         return player
 
+    async def leave_empty_call(self, player: RoomPlayer):
+        """[worker] leave_when_alone: nobody else was in the call for a while."""
+        async with self._join_lock:
+            if not player.in_call or player.call_others != 0:
+                return
+            logger.info("Leaving the call in %s: nobody else in it", player.room_id)
+            await player.leave()
+        # Tell the call room and every room whose commands were bound to it.
+        rooms = [player.room_id] + [r for r, target in self._control_rooms.items() if target == player.room_id]
+        for room_id in rooms:
+            self._control_rooms.pop(room_id, None)
+            await self.send_message(room_id, self._t(
+                room_id, "left_call_alone", prefix=self._prefix,
+            ))
+
     def _drop_idle_players(self):
         for room_id, player in list(self._players.items()):
             if player.idle:
