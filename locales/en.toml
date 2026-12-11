@@ -29,6 +29,7 @@ playback_paused_because_bot = "ℹ️ Playback paused because bot is not joined 
 failed_play_call = "❌ Failed to play in call: {exc}"
 unknown_command_help = "❓ Unknown command. Use `{prefix} help`"
 already_joined_call = "ℹ️ Already joined call in {target}"
+call_limit_reached = { one = "⚠️ The bot can be in {count} call at a time and is in: {rooms}. Use `{prefix} leave` there first.", other = "⚠️ The bot can be in {count} calls at a time and is in: {rooms}. Use `{prefix} leave` in one of them first." }
 failed_join_call = "❌ Failed to join call in {target}: {exc}"
 not_currently_call = "ℹ️ Not currently in a call"
 left_element_call = "✅ Left Element Call"

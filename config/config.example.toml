@@ -63,6 +63,10 @@ audio_bitrate_kbps = 128 # Opus max bitrate; 0 = LiveKit's default
 #   true:  on; if it can't be, the bot says so in the room and plays unencrypted
 #   false: off, even with a worker device
 e2ee = "auto"
+# Calls the bot can be in at the same time, one per room; each room has its own
+# queue. With call audio E2EE on, only 1 for now (the worker device can't be in
+# two worker processes at once): a higher value is lowered to 1 with a warning.
+max_calls = 1
 log_max_bytes = 2000000
 log_backups = 5
 

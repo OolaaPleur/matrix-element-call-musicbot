@@ -73,6 +73,7 @@ class Config:
         "worker.stereo": True,
         "worker.audio_bitrate_kbps": 128,
         "worker.e2ee": "auto",
+        "worker.max_calls": 1,
         "worker.log_max_bytes": 2_000_000,
         "worker.log_backups": 5,
         "playlist.max_tracks_per_request": 50,
@@ -331,6 +332,10 @@ class Config:
             self.WORKER_E2EE_MODE = "false"
         else:
             raise ValueError(f"WORKER_E2EE/worker.e2ee must be auto, true or false, got: {raw_e2ee!r}")
+        # Calls the bot can be in at the same time, one per room (at least 1).
+        self.WORKER_MAX_CALLS = max(1, self._get_nonnegative_int(
+            "WORKER_MAX_CALLS", "worker", "max_calls", self.DEFAULTS["worker.max_calls"]
+        ))
         # track_started/track_finished room events for the companion scrobbler bot.
         # Off by default: two extra sends per track count against the homeserver's
         # rate limit, which delays command replies after a few quick skips.
@@ -518,6 +523,7 @@ class Config:
             f"worker.stereo = {str(cls.DEFAULTS['worker.stereo']).lower()} (false = mono)",
             f"worker.audio_bitrate_kbps = {cls.DEFAULTS['worker.audio_bitrate_kbps']} (0 = LiveKit default)",
             f"worker.e2ee = {cls.DEFAULTS['worker.e2ee']} | true | false",
+            f"worker.max_calls = {cls.DEFAULTS['worker.max_calls']} (calls at the same time, one per room)",
             f"worker.log_max_bytes = {cls.DEFAULTS['worker.log_max_bytes']}",
             f"worker.log_backups = {cls.DEFAULTS['worker.log_backups']}",
             f"playlist.max_tracks_per_request = {cls.DEFAULTS['playlist.max_tracks_per_request']}",

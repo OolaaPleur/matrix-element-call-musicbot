@@ -37,7 +37,7 @@ Related projects:
 - Full Matrix E2EE with cross-signing; encrypted call audio, like Element Call's own
 - Optional track events for the companion Last.fm scrobbler
 
-Current limitation: plays in one room at a time (one call session per bot).
+Each room has its own queue, volume and history. The bot can be in several rooms' calls at once with `worker.max_calls`; with encrypted call audio it is still one call at a time for now.
 
 ## Install
 
@@ -149,7 +149,7 @@ The ones you need most:
 
 - `!m help` (`h`) — show this help
 - `!m join` (`j`) — join Element Call in this room
-- `!m leave` (`lv`) — leave current Element Call
+- `!m leave` (`lv`) — leave this room's Element Call
 - `!m play` (`p`) `<url-or-query>` — add track and auto-join call if needed
   - Spotify links (tracks, albums, playlists, artists; first 100 tracks, no podcasts) are looked up on YouTube by artist + title
 - `!m playnext` (`pn`, `next`) `<url-or-query>` — add a single track to the front of the queue
@@ -200,6 +200,7 @@ Every setting is listed with its default in [`config/config.example.toml`](confi
 | `audio.volume_percent` | `100` | Start volume, 0–200 (logarithmic up to 100) |
 | `audio.ytdlp_cookies_file` | unset | Cookies for yt-dlp when YouTube asks to sign in (see [Troubleshooting](#troubleshooting)) |
 | `logging.level` | `"INFO"` | `DEBUG` for troubleshooting; the `LOG_LEVEL` environment variable overrides it |
+| `worker.max_calls` | `1` | Calls the bot can be in at the same time, one per room; with `worker.e2ee` on, 1 for now |
 | `worker.e2ee` | `"auto"` | Call audio encryption: `auto` = on once the worker device exists, `true` = on and complain in the room if it can't be, `false` = off ([details](docs/e2ee.md#call-audio-e2ee)) |
 
 ### Languages

@@ -8,7 +8,7 @@ import subprocess
 import wave
 from collections import deque
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Iterable, Optional
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 
@@ -53,9 +53,9 @@ class AudioQueue:
     ):
         self.audio_dir = audio_dir
         self.audio_dir.mkdir(parents=True, exist_ok=True)
-        self.queue = deque()
-        self.current = None
-        self.loop_mode = False
+        # Tracks of every room's queue (current + upcoming): their files are never
+        # evicted or deleted. Set by the bot; one shared cache serves all rooms.
+        self.in_use_tracks: Callable[[], Iterable[dict]] = lambda: ()
         self.auto_advance_buffer = auto_advance_buffer
         self.preroll_silence = preroll_silence
         self.cache_mode = str(cache_mode or "size_lru").strip().lower()
@@ -120,11 +120,7 @@ class AudioQueue:
 
     def _in_use_files(self) -> set[str]:
         in_use: set[str] = set()
-        if isinstance(self.current, dict):
-            file_path = self.current.get("file")
-            if isinstance(file_path, str) and file_path:
-                in_use.add(file_path)
-        for track in self.queue:
+        for track in self.in_use_tracks():
             if not isinstance(track, dict):
                 continue
             file_path = track.get("file")
@@ -948,6 +944,19 @@ class AudioQueue:
                     leftover.unlink()
                 except OSError:
                     pass
+
+
+class TrackQueue:
+    """One room's queue: the current track, the upcoming ones and the loop flag."""
+
+    def __init__(self):
+        self.queue: deque = deque()
+        self.current: Optional[dict] = None
+        self.loop_mode = False
+
+    def tracks(self) -> list[dict]:
+        """Current track first, then the upcoming ones."""
+        return ([self.current] if isinstance(self.current, dict) else []) + list(self.queue)
 
     def add_to_queue(
         self,

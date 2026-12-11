@@ -25,6 +25,7 @@ playback_paused_because_bot = "ℹ️ Воспроизведение остан�
 failed_play_call = "❌ Не удалось включить трек в звонке: {exc}"
 unknown_command_help = "❓ Неизвестная команда. Список: `{prefix} help`"
 already_joined_call = "ℹ️ Бот уже в звонке {target}"
+call_limit_reached = { one = "⚠️ Бот может быть одновременно в {count} звонке и сейчас в: {rooms}. Сначала `{prefix} leave` там.", few = "⚠️ Бот может быть одновременно в {count} звонках и сейчас в: {rooms}. Сначала `{prefix} leave` в одном из них.", many = "⚠️ Бот может быть одновременно в {count} звонках и сейчас в: {rooms}. Сначала `{prefix} leave` в одном из них." }
 failed_join_call = "❌ Не удалось подключиться к звонку в {target}: {exc}"
 not_currently_call = "ℹ️ Бот сейчас не в звонке"
 left_element_call = "✅ Бот вышел из звонка"

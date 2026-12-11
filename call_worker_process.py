@@ -54,7 +54,8 @@ class CallWorkerProcess:
         self._max_restart_attempts = max(0, int(max_restart_attempts))
         self._heartbeat_interval = max(1.0, float(heartbeat_interval))
         self._stop_timeout_restart_threshold = max(1, int(stop_timeout_restart_threshold))
-        self._env_overrides = dict(env_overrides or {})
+        # Kept by reference: the bot adds MATRIX_DEVICE_ID after its E2EE login.
+        self._env_overrides = env_overrides if env_overrides is not None else {}
         # Seconds to wait for the worker's "joined"; E2EE start-up (device check,
         # rust crypto, cross-signing) needs more than the plain join.
         self.join_timeout = 35.0
@@ -101,6 +102,16 @@ class CallWorkerProcess:
     @property
     def stop_timeout_restart_threshold(self) -> int:
         return self._stop_timeout_restart_threshold
+
+    def reserve(self, room_id: str):
+        """Mark the call as wanted before start(), so it counts towards the bot's call limit."""
+        if not self.running:
+            self._desired_room_id = room_id
+
+    def release(self):
+        """Undo reserve() when the call wasn't started after all."""
+        if not self.running:
+            self._desired_room_id = None
 
     def set_event_handler(self, handler: Optional[EventHandler]):
         self._event_handler = handler
