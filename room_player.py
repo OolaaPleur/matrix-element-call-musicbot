@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 from audio_queue import AudioQueue, TrackQueue
-from call_worker_process import CallWorkerProcess
+from call_worker_process import RoomCallHandle
 from track_meta import detect_source, display_title, extract_metadata
 
 if TYPE_CHECKING:
@@ -31,7 +31,7 @@ IDLE_PLAYER_SECONDS = 60  # an unused player without call or queue is dropped af
 
 
 class RoomPlayer:
-    def __init__(self, bot: "IntegratedBot", room_id: str, worker: CallWorkerProcess):
+    def __init__(self, bot: "IntegratedBot", room_id: str, worker: RoomCallHandle):
         self.bot = bot
         self.room_id = room_id
         self.config = bot.config

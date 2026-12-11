@@ -149,11 +149,14 @@ const E2EE_DIAG_INTERVAL_MS = 30_000;
 // render neither audio nor video. Informational only: no client acts on it yet.
 const DECLARE_NO_RENDER = parseBoolEnv("WORKER_DECLARE_NO_RENDER", false);
 
-const audioSettings = {
-    normalizeAudio: parseBoolEnv("NORMALIZE_AUDIO", false),
-    fadeInMs: parseNonNegativeIntEnv("FADE_IN_MS", 120),
-    volumePercent: parseNonNegativeIntEnv("VOLUME_PERCENT", 100),
-};
+// Starting audio settings of every room's call; `set_audio` changes one room's.
+function defaultAudioSettings() {
+    return {
+        normalizeAudio: parseBoolEnv("NORMALIZE_AUDIO", false),
+        fadeInMs: parseNonNegativeIntEnv("FADE_IN_MS", 120),
+        volumePercent: parseNonNegativeIntEnv("VOLUME_PERCENT", 100),
+    };
+}
 
 const WORKER_LOG_MAX_BYTES = parseNonNegativeIntEnv("WORKER_LOG_MAX_BYTES", 2_000_000);
 const WORKER_LOG_BACKUPS = parseNonNegativeIntEnv("WORKER_LOG_BACKUPS", 5);
@@ -432,8 +435,12 @@ async function getLivekitConfig(client, livekitServiceUrl, roomId, membership, m
 }
 
 class CallWorker {
-    constructor({ matrixClient, rtcSession, livekitServiceUrl, roomId, userId, deviceId, membershipMode, keyBridge }) {
+    constructor({ matrixClient, rtcSession, livekitServiceUrl, roomId, userId, deviceId, membershipMode, keyBridge, log, emit: emitFn, audio }) {
         this.matrixClient = matrixClient;
+        // Per room: log lines carry the room, events its room_id, audio settings are its own.
+        this.log = log;
+        this.emit = emitFn;
+        this.audio = audio;
         this.rtcSession = rtcSession;
         this.livekitServiceUrl = livekitServiceUrl;
         this.roomId = roomId;
@@ -451,15 +458,15 @@ class CallWorker {
         this.playbackQueue = Promise.resolve();
         this.paused = false;
         this.resumeWaiters = [];
-        this.currentVolumeGain = volumePercentToGain(audioSettings.volumePercent);
+        this.currentVolumeGain = volumePercentToGain(this.audio.volumePercent);
         this.targetVolumeGain = this.currentVolumeGain;
     }
 
     setVolumePercent(value) {
         const normalizedPercent = normalizeVolumePercent(value);
         this.targetVolumeGain = volumePercentToGain(normalizedPercent);
-        audioSettings.volumePercent = normalizedPercent;
-        logLine(`volume target updated percent=${normalizedPercent} gain=${this.targetVolumeGain.toFixed(3)}`);
+        this.audio.volumePercent = normalizedPercent;
+        this.log(`volume target updated percent=${normalizedPercent} gain=${this.targetVolumeGain.toFixed(3)}`);
     }
 
     enqueuePlay(inputSource, title = null, sourceType = "file") {
@@ -530,7 +537,7 @@ class CallWorker {
         }
         const jwtPayload = decodeJwtPayload(config.jwt);
         if (jwtPayload) {
-            logLine(
+            this.log(
                 `livekit jwt identity=${jwtPayload.sub || "?"} room=${jwtPayload.video?.room || "?"} ` +
                     `canPublish=${jwtPayload.video?.canPublish}`,
             );
@@ -544,13 +551,13 @@ class CallWorker {
         }
         const room = new Room();
         if (this.keyBridge) {
-            room.on("encryptionError", (err) => logLine(`e2ee encryptionError: ${err instanceof Error ? err.message : err}`));
+            room.on("encryptionError", (err) => this.log(`e2ee encryptionError: ${err instanceof Error ? err.message : err}`));
             room.on("participantEncryptionStatusChanged", (isEncrypted, participant) => {
-                logLine(`e2ee participant encryption status identity=${participant?.identity} encrypted=${isEncrypted}`);
+                this.log(`e2ee participant encryption status identity=${participant?.identity} encrypted=${isEncrypted}`);
             });
         }
         await room.connect(config.url, config.jwt, roomOptions);
-        logLine(
+        this.log(
             `livekit connected auth_mode=${config._auth_mode || "unknown"} e2ee=${this.keyBridge ? "on" : "off"} ` +
                 `local_identity=${room.localParticipant?.identity}`,
         );
@@ -570,7 +577,7 @@ class CallWorker {
         });
         options.source = TrackSource.SOURCE_MICROPHONE;
         const publication = await room.localParticipant.publishTrack(this.audioTrack, options);
-        logLine(
+        this.log(
             `published local audio track sid=${publication?.trackSid || "unknown"} channels=${CHANNELS} ` +
                 `bitrate=${AUDIO_BITRATE_KBPS ? `${AUDIO_BITRATE_KBPS}kbps` : "default"} dtx=off`,
         );
@@ -588,13 +595,13 @@ class CallWorker {
                 publication.waitForSubscription(),
                 new Promise((_, reject) => setTimeout(() => reject(new Error("subscription timeout")), 12000)),
             ]);
-            logLine("local audio track has at least one subscriber");
+            this.log("local audio track has at least one subscriber");
         } catch {
-            logLine("local audio track subscription not observed within timeout");
+            this.log("local audio track subscription not observed within timeout");
         }
 
         this.livekitRoom = room;
-        emit({ event: "livekit_connected", auth_mode: config._auth_mode || "unknown" });
+        this.emit({ event: "livekit_connected", auth_mode: config._auth_mode || "unknown" });
     }
 
     async playSource(inputSource, title = null, sourceType = "file") {
@@ -603,7 +610,7 @@ class CallWorker {
         try {
             await this.waitForFfmpegExit(6000);
         } catch {
-            logLine("ffmpeg did not exit in time before new playback; continuing");
+            this.log("ffmpeg did not exit in time before new playback; continuing");
         }
 
         const playbackToken = this.currentPlaybackToken + 1;
@@ -612,24 +619,24 @@ class CallWorker {
         const sourceLabel = String(inputSource || "");
         const isStream = sourceType === "url";
 
-        emit({
+        this.emit({
             event: "play_started",
             source: sourceLabel,
             file: isStream ? undefined : sourceLabel,
             url: isStream ? sourceLabel : undefined,
             title,
         });
-        logLine(
+        this.log(
             `play begin ${isStream ? "url" : "file"}=${sourceLabel} title=${title || ""} ` +
-                `volume=${audioSettings.volumePercent}% gain=${this.targetVolumeGain.toFixed(3)}`,
+                `volume=${this.audio.volumePercent}% gain=${this.targetVolumeGain.toFixed(3)}`,
         );
 
         const audioFilters = [];
-        if (audioSettings.normalizeAudio) {
+        if (this.audio.normalizeAudio) {
             audioFilters.push("loudnorm=I=-16:TP=-1.5:LRA=11");
         }
-        if (audioSettings.fadeInMs > 0) {
-            audioFilters.push(`afade=t=in:st=0:d=${(audioSettings.fadeInMs / 1000).toFixed(3)}`);
+        if (this.audio.fadeInMs > 0) {
+            audioFilters.push(`afade=t=in:st=0:d=${(this.audio.fadeInMs / 1000).toFixed(3)}`);
         }
 
         const ffmpegArgs = [
@@ -651,7 +658,7 @@ class CallWorker {
         ffmpegArgs.push("-i", sourceLabel);
         if (audioFilters.length > 0) {
             ffmpegArgs.push("-af", audioFilters.join(","));
-            logLine(`ffmpeg audio filters=${audioFilters.join(",")}`);
+            this.log(`ffmpeg audio filters=${audioFilters.join(",")}`);
         }
         ffmpegArgs.push("-f", "s16le", "-ac", String(CHANNELS), "-ar", String(SAMPLE_RATE), "pipe:1");
 
@@ -661,11 +668,11 @@ class CallWorker {
             { stdio: ["ignore", "pipe", "pipe"] },
         );
         this.currentFfmpeg = ffmpeg;
-        logLine(`ffmpeg spawned pid=${ffmpeg.pid || "unknown"}`);
+        this.log(`ffmpeg spawned pid=${ffmpeg.pid || "unknown"}`);
 
         let ffmpegErr = "";
         ffmpeg.on("error", (err) => {
-            logLine(`ffmpeg process error: ${err.message}`);
+            this.log(`ffmpeg process error: ${err.message}`);
         });
         ffmpeg.stderr.on("data", (chunk) => {
             ffmpegErr += chunk.toString("utf-8");
@@ -687,7 +694,7 @@ class CallWorker {
             }
             const msSinceFrame = Date.now() - lastFrameAt;
             if (msSinceFrame > STALL_TIMEOUT_MS && this.currentFfmpeg && this.currentFfmpeg.exitCode === null) {
-                logLine(`stall detected after ${msSinceFrame}ms without frame; terminating ffmpeg`);
+                this.log(`stall detected after ${msSinceFrame}ms without frame; terminating ffmpeg`);
                 this.currentFfmpeg.kill("SIGTERM");
             }
         }, 2_000);
@@ -699,7 +706,7 @@ class CallWorker {
                 }
                 if (!firstChunkSeen) {
                     firstChunkSeen = true;
-                    logLine(`ffmpeg first stdout chunk bytes=${chunk.length}`);
+                    this.log(`ffmpeg first stdout chunk bytes=${chunk.length}`);
                 }
                 pending = pending.length ? Buffer.concat([pending, chunk]) : Buffer.from(chunk);
 
@@ -735,7 +742,7 @@ class CallWorker {
                     }
                     if (!firstNonSilentLogged && maxAbs > 0) {
                         firstNonSilentLogged = true;
-                        logLine(`first non-silent samples observed max_abs=${maxAbs}`);
+                        this.log(`first non-silent samples observed max_abs=${maxAbs}`);
                     }
 
                     if (this.paused) {
@@ -750,10 +757,10 @@ class CallWorker {
                     sentFrames += 1;
                     lastFrameAt = Date.now();
                     if (sentFrames === 1) {
-                        logLine("first audio frame captured");
+                        this.log("first audio frame captured");
                     }
                     if (sentFrames % 250 === 0) {
-                        logLine(`audio progress frames=${sentFrames}`);
+                        this.log(`audio progress frames=${sentFrames}`);
                     }
                 }
             }
@@ -789,10 +796,10 @@ class CallWorker {
 
             const exitCode = await this.waitForCloseCode(ffmpeg);
             this.currentFfmpeg = null;
-            logLine(`ffmpeg closed code=${exitCode}`);
+            this.log(`ffmpeg closed code=${exitCode}`);
 
             if (this.currentPlaybackToken !== playbackToken) {
-                emit({
+                this.emit({
                     event: "play_stopped",
                     source: sourceLabel,
                     file: isStream ? undefined : sourceLabel,
@@ -809,10 +816,10 @@ class CallWorker {
             }
 
             await this.audioSource.waitForPlayout();
-            logLine(
+            this.log(
                 `playback complete title=${title || ""} frames=${sentFrames} seconds=${(sentFrames * FRAME_MS) / 1000} max_abs=${maxAbs}`,
             );
-            emit({
+            this.emit({
                 event: "play_ended",
                 source: sourceLabel,
                 file: isStream ? undefined : sourceLabel,
@@ -821,7 +828,7 @@ class CallWorker {
             });
         } catch (error) {
             if (this.currentPlaybackToken !== playbackToken) {
-                emit({
+                this.emit({
                     event: "play_stopped",
                     source: sourceLabel,
                     file: isStream ? undefined : sourceLabel,
@@ -841,7 +848,7 @@ class CallWorker {
             return false;
         }
         this.paused = true;
-        logLine("playback paused");
+        this.log("playback paused");
         return true;
     }
 
@@ -855,7 +862,7 @@ class CallWorker {
         for (const resolve of waiters) {
             resolve();
         }
-        logLine("playback resumed");
+        this.log("playback resumed");
         return true;
     }
 
@@ -878,7 +885,7 @@ class CallWorker {
             await this.waitForProcessExit(ffmpeg, STOP_GRACE_MS);
             return;
         } catch {
-            logLine(`ffmpeg did not exit within ${STOP_GRACE_MS}ms; escalating to SIGKILL`);
+            this.log(`ffmpeg did not exit within ${STOP_GRACE_MS}ms; escalating to SIGKILL`);
         }
 
         try {
@@ -890,7 +897,7 @@ class CallWorker {
         try {
             await this.waitForProcessExit(ffmpeg, STOP_HARD_TIMEOUT_MS);
         } catch {
-            logLine(`ffmpeg did not exit after SIGKILL within ${STOP_HARD_TIMEOUT_MS}ms`);
+            this.log(`ffmpeg did not exit after SIGKILL within ${STOP_HARD_TIMEOUT_MS}ms`);
         }
     }
 
@@ -997,20 +1004,319 @@ async function loadE2eeSetup(homeserver, userId) {
     };
 }
 
+// js-sdk's MatrixRTC key handling logs into call_worker.log as well (it only went
+// to stderr before): enough to see, per room, which keys arrived for which
+// member and why one was held back. Must be set before any child logger exists.
+const RTC_KEY_LOGGERS = /\[(EncryptionManager|ToDeviceKeyTransport)\]/;
+function installSdkLogRouting() {
+    rootLogger.methodFactory = function (methodName) {
+        return function (...args) {
+            const prefix = this.prefix || "";
+            const keyLogger = RTC_KEY_LOGGERS.test(prefix);
+            if (keyLogger || methodName === "warn" || methodName === "error") {
+                const text = args
+                    .map((a) => (a instanceof Error ? a.stack || a.message : typeof a === "string" ? a : safeJson(a)))
+                    .join(" ");
+                logLine(`sdk ${methodName} ${prefix} ${text}`);
+                return;
+            }
+            if (methodName === "trace") return; // console.trace prints a stack per line
+            const consoleMethod = typeof console[methodName] === "function" ? console[methodName] : console.log;
+            consoleMethod(prefix, ...args);
+        };
+    };
+    rootLogger.rebuild();
+}
+
+function safeJson(value) {
+    try {
+        return JSON.stringify(value);
+    } catch {
+        return String(value);
+    }
+}
+
+// Media keys: log every to-device send (to which devices, which index) and every
+// received key event, with the member id js-sdk matches it against. The
+// 2026-12-04 silent-call case ("No matching RTC membership ... delaying key
+// addition") had no trace of either.
+function installKeyTrafficLogging(client) {
+    const original = client.encryptAndSendToDevice?.bind(client);
+    if (original) {
+        client.encryptAndSendToDevice = async (eventType, targets, content) => {
+            if (String(eventType).includes("encryption_keys")) {
+                const to = (targets || []).map((t) => `${t.userId}:${t.deviceId}`).join(",");
+                logLine(
+                    `e2ee key send room=${content?.room_id} index=${content?.media_key?.index ?? content?.keys?.index} ` +
+                        `member=${content?.member_id ?? content?.member?.id} to=[${to}]`,
+                );
+            }
+            try {
+                return await original(eventType, targets, content);
+            } catch (err) {
+                logLine(`e2ee key send FAILED: ${err instanceof Error ? err.message : err}`);
+                throw err;
+            }
+        };
+    }
+    client.on(ClientEvent.ToDeviceEvent, (event) => {
+        if (!String(event.getType()).includes("encryption_keys")) return;
+        const c = event.getContent() || {};
+        const key = c.media_key ?? c.keys;
+        logLine(
+            `e2ee key event from=${event.getSender()} room=${c.room_id} index=${key?.index} ` +
+                `member_id=${c.member_id ?? c.member?.id ?? "-"} claimed_device=${c.member?.claimed_device_id ?? "-"} ` +
+                `encrypted=${event.isEncrypted()}`,
+        );
+    });
+}
+
+function describeMemberships(session) {
+    return session.memberships
+        .map((m) => {
+            let ids = "";
+            try {
+                ids = (m.backendIdentities || []).join("|");
+            } catch {
+                ids = "?";
+            }
+            return `${m.userId}:${m.deviceId} member_id=${m.memberId} backend=${ids}`;
+        })
+        .join(", ");
+}
+
+function shortRoom(roomId) {
+    return String(roomId).split(":")[0].slice(0, 9);
+}
+
+/**
+ * One room's call in the shared worker process: MatrixRTC session, LiveKit
+ * room, playback. Commands for a room run one after another (`chain`);
+ * different rooms don't wait for each other.
+ */
+class RoomCall {
+    constructor(host, roomId) {
+        this.host = host;
+        this.roomId = roomId;
+        this.tag = shortRoom(roomId);
+        this.log = (message) => logLine(`[${this.tag}] ${message}`);
+        this.emit = (event) => emit({ ...event, room_id: roomId });
+        this.audio = defaultAudioSettings();
+        this.session = null;
+        this.worker = null;
+        this.keyBridge = null;
+        this.listeners = [];
+        this.chain = Promise.resolve();
+        this.closed = false;
+    }
+
+    run(task) {
+        const next = this.chain.then(task, task);
+        this.chain = next.catch(() => {});
+        return next;
+    }
+
+    on(emitter, event, handler) {
+        emitter.on(event, handler);
+        this.listeners.push(() => emitter.off(event, handler));
+    }
+
+    async join() {
+        const { client, sessionManager, userId, deviceId, livekitServiceUrl, membershipMode, e2ee } = this.host;
+        const roomId = this.roomId;
+        this.log(`join begin membership_mode=${membershipMode} e2ee=${e2ee ? "on" : "off"}`);
+        const room = await client.joinRoom(roomId);
+
+        // Clear stale call memberships left by crashed sessions with other device IDs.
+        // m.call.member state keys: legacy = `_${userId}_${deviceId}`, matrix2 = `${userId}:${deviceId}`
+        if (SKIP_GHOST_CLEANUP) this.log("ghost cleanup skipped (WORKER_SKIP_GHOST_CLEANUP)");
+        else try {
+            const staleKeys = [];
+            for (const evType of ["m.call.member", "org.matrix.msc3401.call.member"]) {
+                const stateMap = room.currentState.events.get(evType);
+                if (!stateMap) continue;
+                for (const [stateKey, stateEvent] of stateMap) {
+                    const content = stateEvent.getContent();
+                    if (stateEvent.getSender() !== userId) continue;
+                    // {} is what a cleared one holds: without this every start re-sent
+                    // all of them and hit the homeserver rate limit
+                    if (!content || Object.keys(content).length === 0) continue;
+                    if (Array.isArray(content.memberships) && content.memberships.length === 0) continue;
+                    if (stateKey === `_${userId}_${deviceId}` || stateKey === `${userId}:${deviceId}`) continue;
+                    staleKeys.push({ evType, stateKey });
+                }
+            }
+            for (const { evType, stateKey } of staleKeys) {
+                this.log(`clearing stale call membership state_key=${stateKey}`);
+                await client.sendStateEvent(roomId, evType, {}, stateKey);
+            }
+        } catch (err) {
+            this.log(`warning: ghost cleanup failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+
+        const session = sessionManager.getRoomSession(room);
+        this.session = session;
+
+        let effectiveMembershipMode = membershipMode;
+        this.on(session, MatrixRTCSessionEvent.MembershipManagerError, (error) => {
+            const message = error instanceof Error ? error.message : String(error);
+            if (shouldFallbackStickyJoin(effectiveMembershipMode, message)) {
+                this.log(`membership manager reported sticky-events incompatibility: ${message}`);
+                return;
+            }
+            this.emit({ event: "error", message: `Membership manager error: ${message}` });
+        });
+        if (e2ee) {
+            this.on(session, MatrixRTCSessionEvent.MembershipsChanged, () => {
+                this.log(`rtc memberships: ${describeMemberships(session) || "none"}`);
+            });
+        }
+
+        const memberId = `${userId}:${deviceId}`;
+        const livekitTransport = {
+            type: "livekit",
+            // The LiveKit room is named after the Matrix room (MSC4143); Element
+            // assumes that when it's missing, other clients may not.
+            livekit_alias: roomId,
+            livekit_service_url: livekitServiceUrl,
+        };
+
+        if (e2ee) {
+            // Backend identity js-sdk uses for livekit_service_url transports; it is
+            // also the LiveKit identity the /sfu/get JWT carries. Same in every room;
+            // each LiveKit room has its own key provider.
+            this.keyBridge = new MediaKeyBridge({
+                logLine: this.log,
+                emit: this.emit,
+                ownIdentity: memberId,
+                setKeyIndexWorkaround: E2EE_SET_KEY_INDEX_WORKAROUND,
+            });
+            this.on(session, MatrixRTCSessionEvent.EncryptionKeyChanged, (key, index, membership, backendIdentity) => {
+                this.keyBridge.onEncryptionKeyChanged(key, index, membership, backendIdentity);
+            });
+        }
+
+        joinRtcSessionWithMode(session, { userId, deviceId, memberId }, livekitTransport, effectiveMembershipMode, e2ee);
+        try {
+            await waitForJoinState(session, 20_000);
+            await waitForJoinOutcome(session, userId, deviceId, 20_000);
+        } catch (error) {
+            if (!shouldFallbackStickyJoin(effectiveMembershipMode, error)) throw error;
+            const notice = "Server lacks sticky events; fell back to legacy compatibility mode. Require PL50 (Moderator).";
+            this.emit({ event: "compatibility_notice", message: notice });
+            this.log(notice);
+            try {
+                await leaveRtcSession(session, 5_000);
+            } catch {
+                // best effort cleanup before retry
+            }
+            effectiveMembershipMode = "legacy";
+            joinRtcSessionWithMode(session, { userId, deviceId, memberId }, livekitTransport, effectiveMembershipMode, e2ee);
+            await waitForJoinState(session, 20_000);
+            await waitForJoinOutcome(session, userId, deviceId, 20_000);
+        }
+        if (e2ee) this.log(`rtc memberships at join: ${describeMemberships(session) || "none"}`);
+
+        this.worker = new CallWorker({
+            matrixClient: client,
+            rtcSession: session,
+            livekitServiceUrl,
+            roomId,
+            userId,
+            deviceId,
+            membershipMode: effectiveMembershipMode,
+            keyBridge: this.keyBridge,
+            log: this.log,
+            emit: this.emit,
+            audio: this.audio,
+        });
+        await this.worker.connectLivekit();
+        if (this.closed) throw new Error("left while joining");
+        this.emit({ event: "joined", mode: effectiveMembershipMode });
+    }
+
+    // Leave the call (also after a failed join). Never throws.
+    async leave(reason = "leave") {
+        this.closed = true;
+        this.log(`leave (${reason})`);
+        try {
+            if (this.worker) {
+                await this.worker.shutdown();
+            } else if (this.session) {
+                await leaveRtcSession(this.session, 5_000);
+            }
+        } catch (err) {
+            this.log(`leave failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        for (const off of this.listeners.splice(0)) off();
+        this.worker = null;
+    }
+
+    async handle(command) {
+        const type = command.type;
+        if (type === "play") {
+            const filePath = typeof command.file === "string" ? command.file : null;
+            const streamUrl = typeof command.url === "string" ? command.url : null;
+            if (!filePath && !streamUrl) throw new Error("Missing 'file' or 'url' in play command");
+            const worker = this.requireWorker();
+            const sourceValue = filePath || streamUrl;
+            // play_failed, not error: the bot drops (or retries) the track only for
+            // this, not for unrelated worker errors.
+            void worker.enqueuePlay(sourceValue, command.title ?? null, filePath ? "file" : "url").catch((error) => {
+                this.emit({
+                    event: "play_failed",
+                    source: sourceValue,
+                    message: error instanceof Error ? error.message : String(error),
+                });
+            });
+            return;
+        }
+        if (type === "stop") {
+            if (this.worker) await this.worker.stopPlayback();
+            return;
+        }
+        if (type === "set_audio") {
+            if (typeof command.normalize_audio === "boolean") this.audio.normalizeAudio = command.normalize_audio;
+            if (Number.isFinite(command.fade_in_ms) && command.fade_in_ms >= 0) this.audio.fadeInMs = Math.trunc(command.fade_in_ms);
+            if (Number.isFinite(command.volume_percent) && command.volume_percent >= 0) {
+                if (this.worker) this.worker.setVolumePercent(command.volume_percent);
+                else this.audio.volumePercent = normalizeVolumePercent(command.volume_percent);
+            }
+            this.emit({
+                event: "audio_settings_updated",
+                normalize_audio: this.audio.normalizeAudio,
+                fade_in_ms: this.audio.fadeInMs,
+                volume_percent: this.audio.volumePercent,
+            });
+            return;
+        }
+        if (type === "pause") {
+            this.emit({ event: "paused", ok: this.worker ? this.worker.pausePlayback() : false });
+            return;
+        }
+        if (type === "resume") {
+            this.emit({ event: "resumed", ok: this.worker ? this.worker.resumePlayback() : false });
+            return;
+        }
+        throw new Error(`Unknown command type: ${type}`);
+    }
+
+    requireWorker() {
+        if (!this.worker) throw new Error(`Not in the call of ${this.roomId}`);
+        return this.worker;
+    }
+}
+
 async function main() {
     const args = parseArgs(process.argv);
     if (args.help) {
-        console.log("Usage: node src/join_call.js --room <room-id>");
-        console.log("You can also provide MATRIX_ROOM_ID in environment.");
+        console.log("Usage: node src/join_call.js [--room <room-id>]");
+        console.log("Reads JSON commands on stdin (join/leave/play/... with room_id); --room joins one room at start.");
         return;
     }
 
     assertRequiredEnv();
-
-    const roomId = args.roomId || process.env.MATRIX_ROOM_ID;
-    if (!roomId) {
-        throw new Error("Missing room id. Pass --room <room-id> or set MATRIX_ROOM_ID");
-    }
+    installSdkLogRouting();
 
     const homeserver = process.env.MATRIX_HOMESERVER;
     const userId = process.env.MATRIX_USER_ID;
@@ -1029,11 +1335,12 @@ async function main() {
     if (nodeMajor > 22) {
         logLine(`warning running on Node ${process.versions.node}; LiveKit is best-tested on Node 22 LTS`);
     }
+    const audio = defaultAudioSettings();
     logLine(
-        `audio settings normalize=${audioSettings.normalizeAudio} fade_in_ms=${audioSettings.fadeInMs} volume_percent=${audioSettings.volumePercent}`,
+        `audio defaults normalize=${audio.normalizeAudio} fade_in_ms=${audio.fadeInMs} volume_percent=${audio.volumePercent}`,
     );
     logLine(
-        `worker start room=${roomId} membership_mode=${membershipMode} device=${deviceId} e2ee=${e2ee ? "on" : "off"} ` +
+        `worker start membership_mode=${membershipMode} device=${deviceId} e2ee=${e2ee ? "on" : "off"} ` +
             `set_key_index_workaround=${E2EE_SET_KEY_INDEX_WORKAROUND} skip_ghost_cleanup=${SKIP_GHOST_CLEANUP}`,
     );
 
@@ -1046,7 +1353,6 @@ async function main() {
     });
     const cryptoStore = e2ee ? e2ee.cryptoStore : null;
     if (e2ee) {
-        const restored = e2ee.restored;
         await client.initRustCrypto({
             useIndexedDB: true,
             cryptoDatabasePrefix: "musicbot-worker",
@@ -1056,8 +1362,9 @@ async function main() {
         const ownKeys = await client.getCrypto().getOwnDeviceKeys();
         logLine(
             `e2ee rust crypto ready ed25519=${ownKeys.ed25519.slice(0, 8)}… ` +
-                `store=${restored ? "restored" : "new"}`,
+                `store=${e2ee.restored ? "restored" : "new"}`,
         );
+        installKeyTrafficLogging(client);
     }
     client.startClient({ initialSyncLimit: 1, lazyLoadMembers: true });
     await waitForPrepared(client, 45_000);
@@ -1069,144 +1376,73 @@ async function main() {
         }
     }
 
-    const room = await client.joinRoom(roomId);
     const sessionManager = new MatrixRTCSessionManager(rootLogger, client, {
         application: "m.call",
         id: "ROOM",
     });
     sessionManager.start();
 
-    // Clear any stale call memberships left by previous crashed sessions with different device IDs.
-    // m.call.member state keys: legacy = `_${userId}_${deviceId}`, matrix2 = `${userId}:${deviceId}`
-    if (SKIP_GHOST_CLEANUP) logLine("ghost cleanup skipped (WORKER_SKIP_GHOST_CLEANUP)");
-    else try {
-        const roomState = room.currentState;
-        const staleKeys = [];
-        for (const evType of ["m.call.member", "org.matrix.msc3401.call.member"]) {
-            const stateMap = roomState.events.get(evType);
-            if (!stateMap) continue;
-            for (const [stateKey, stateEvent] of stateMap) {
-                const content = stateEvent.getContent();
-                const sender = stateEvent.getSender();
-                if (sender !== userId) continue;
-                // Skip if already empty/expired ({} is what a cleared one holds: without
-                // this every start re-sent all of them and hit the homeserver rate limit)
-                if (!content || Object.keys(content).length === 0) continue;
-                if (Array.isArray(content.memberships) && content.memberships.length === 0) continue;
-                // Skip if this is our current device (we'll overwrite it via joinRTCSession)
-                if (stateKey === `_${userId}_${deviceId}` || stateKey === `${userId}:${deviceId}`) continue;
-                staleKeys.push({ evType, stateKey });
-            }
-        }
-        for (const { evType, stateKey } of staleKeys) {
-            logLine(`clearing stale call membership state_key=${stateKey}`);
-            await client.sendStateEvent(roomId, evType, {}, stateKey);
-        }
-    } catch (err) {
-        logLine(`warning: ghost cleanup failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    const host = { client, sessionManager, userId, deviceId, livekitServiceUrl, membershipMode, e2ee };
+    /** @type {Map<string, RoomCall>} */
+    const rooms = new Map();
 
-    const session = sessionManager.getRoomSession(room);
-    // If startup fails after this point (e.g. the LiveKit JWT service returns 503),
-    // leave the MatrixRTC session so the bot doesn't linger in the call as a ghost.
+    const joinRoom = (roomId) => {
+        if (rooms.has(roomId)) {
+            logLine(`[${shortRoom(roomId)}] join ignored: already in or joining this call`);
+            return;
+        }
+        const call = new RoomCall(host, roomId);
+        rooms.set(roomId, call);
+        void call.run(async () => {
+            try {
+                await call.join();
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                call.log(`join FAILED: ${message}`);
+                // Leave what was joined, so the bot doesn't linger in the call as a ghost.
+                await call.leave("join failed");
+                if (rooms.get(roomId) === call) rooms.delete(roomId);
+                call.emit({ event: "join_failed", message });
+            }
+        });
+    };
+
+    const leaveRoom = async (roomId) => {
+        const call = rooms.get(roomId);
+        if (!call) {
+            emit({ event: "left", room_id: roomId });
+            return;
+        }
+        call.closed = true;
+        // After whatever the room is doing (a join in progress ends first).
+        await call.run(() => call.leave());
+        if (rooms.get(roomId) === call) rooms.delete(roomId);
+        call.emit({ event: "left" });
+    };
+
+    // Shut down from here on (startup failures are handled in the catch below main()).
     fatalCleanup = async () => {
-        await leaveRtcSession(session, 5_000);
+        await Promise.all([...rooms.values()].map((call) => call.leave("shutdown")));
+        sessionManager.stop();
         client.stopClient();
         if (cryptoStore) await cryptoStore.flush();
     };
 
-    let effectiveMembershipMode = membershipMode;
-    session.on(MatrixRTCSessionEvent.MembershipManagerError, (error) => {
-        const message = error instanceof Error ? error.message : String(error);
-        if (shouldFallbackStickyJoin(effectiveMembershipMode, message)) {
-            logLine(`membership manager reported sticky-events incompatibility: ${message}`);
-            return;
-        }
-        emit({ event: "error", message: `Membership manager error: ${message}` });
-    });
-
-    const memberId = `${userId}:${deviceId}`;
-    const livekitTransport = {
-        type: "livekit",
-        // The LiveKit room is named after the Matrix room (MSC4143); Element
-        // assumes that when it's missing, other clients may not.
-        livekit_alias: roomId,
-        livekit_service_url: livekitServiceUrl,
-    };
-
-    let keyBridge = null;
-    if (e2ee) {
-        // Backend identity js-sdk uses for livekit_service_url transports; it is
-        // also the LiveKit identity the /sfu/get JWT carries.
-        keyBridge = new MediaKeyBridge({
-            logLine,
-            emit,
-            ownIdentity: `${userId}:${deviceId}`,
-            setKeyIndexWorkaround: E2EE_SET_KEY_INDEX_WORKAROUND,
-        });
-        session.on(MatrixRTCSessionEvent.EncryptionKeyChanged, (key, index, membership, backendIdentity) => {
-            keyBridge.onEncryptionKeyChanged(key, index, membership, backendIdentity);
-        });
-    }
-
-    joinRtcSessionWithMode(session, { userId, deviceId, memberId }, livekitTransport, effectiveMembershipMode, e2ee);
-
-    try {
-        await waitForJoinState(session, 20_000);
-        await waitForJoinOutcome(session, userId, deviceId, 20_000);
-    } catch (error) {
-        if (!shouldFallbackStickyJoin(effectiveMembershipMode, error)) {
-            throw error;
-        }
-
-        const notice = "Server lacks sticky events; fell back to legacy compatibility mode. Require PL50 (Moderator).";
-        emit({ event: "compatibility_notice", roomId, message: notice });
-        logLine(notice);
-
-        try {
-            await leaveRtcSession(session, 5_000);
-        } catch {
-            // best effort cleanup before retry
-        }
-
-        effectiveMembershipMode = "legacy";
-        joinRtcSessionWithMode(session, { userId, deviceId, memberId }, livekitTransport, effectiveMembershipMode, e2ee);
-        await waitForJoinState(session, 20_000);
-        await waitForJoinOutcome(session, userId, deviceId, 20_000);
-    }
-
-    const worker = new CallWorker({
-        matrixClient: client,
-        rtcSession: session,
-        livekitServiceUrl,
-        roomId,
-        userId,
-        deviceId,
-        membershipMode: effectiveMembershipMode,
-        keyBridge,
-    });
-
-    await worker.connectLivekit();
-
-    emit({ event: "joined", roomId, mode: effectiveMembershipMode });
-
     const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-
     let shuttingDown = false;
     const shutdown = async () => {
         if (shuttingDown) return;
         shuttingDown = true;
-
         rl.close();
-        await worker.shutdown();
+        await Promise.all([...rooms.keys()].map((roomId) => leaveRoom(roomId)));
         sessionManager.stop();
         client.stopClient();
         if (cryptoStore) {
             await cryptoStore.flush().catch((err) => logLine(`crypto store: final snapshot FAILED ${err}`));
         }
         await dispose();
-        emit({ event: "left", roomId });
-        logStream.end();
+        emit({ event: "shutdown_complete" });
+        await new Promise((resolve) => logStream.end(resolve));
     };
 
     if (e2ee) {
@@ -1219,6 +1455,15 @@ async function main() {
     process.once("SIGINT", () => {
         void shutdown().finally(() => process.exit(0));
     });
+    // A stray rejection in one room's code must not take every call down.
+    process.on("unhandledRejection", (reason) => {
+        const message = reason instanceof Error ? reason.stack || reason.message : String(reason);
+        logLine(`unhandled rejection: ${message}`);
+        emit({ event: "error", message: `Unhandled rejection: ${reason instanceof Error ? reason.message : String(reason)}` });
+    });
+
+    emit({ event: "ready", device_id: deviceId, e2ee: Boolean(e2ee) });
+    if (args.roomId) joinRoom(args.roomId);
 
     for await (const line of rl) {
         const text = line.trim();
@@ -1232,81 +1477,43 @@ async function main() {
             continue;
         }
 
+        const roomId = typeof command.room_id === "string" ? command.room_id : null;
         try {
-            if (command.type === "play") {
-                const filePath = typeof command.file === "string" ? command.file : null;
-                const streamUrl = typeof command.url === "string" ? command.url : null;
-                if (!filePath && !streamUrl) {
-                    throw new Error("Missing 'file' or 'url' in play command");
-                }
-                const sourceValue = filePath || streamUrl;
-                const sourceType = filePath ? "file" : "url";
-                // play_failed, not error: the bot drops (or retries) the track only for
-                // this, not for unrelated worker errors.
-                void worker.enqueuePlay(sourceValue, command.title ?? null, sourceType).catch((error) => {
-                    emit({
-                        event: "play_failed",
-                        source: sourceValue,
-                        message: error instanceof Error ? error.message : String(error),
-                    });
-                });
-                continue;
-            }
-
-            if (command.type === "stop") {
-                await worker.stopPlayback();
-                continue;
-            }
-
-            if (command.type === "set_audio") {
-                if (typeof command.normalize_audio === "boolean") {
-                    audioSettings.normalizeAudio = command.normalize_audio;
-                }
-                if (Number.isFinite(command.fade_in_ms) && command.fade_in_ms >= 0) {
-                    audioSettings.fadeInMs = Math.trunc(command.fade_in_ms);
-                }
-                if (Number.isFinite(command.volume_percent) && command.volume_percent >= 0) {
-                    worker.setVolumePercent(command.volume_percent);
-                }
-                emit({
-                    event: "audio_settings_updated",
-                    normalize_audio: audioSettings.normalizeAudio,
-                    fade_in_ms: audioSettings.fadeInMs,
-                    volume_percent: audioSettings.volumePercent,
-                });
-                continue;
-            }
-
-            if (command.type === "pause") {
-                emit({ event: "paused", ok: worker.pausePlayback() });
-                continue;
-            }
-
-            if (command.type === "resume") {
-                emit({ event: "resumed", ok: worker.resumePlayback() });
-                continue;
-            }
-
             if (command.type === "ping") {
-                emit({ event: "pong", ts: Date.now() });
+                emit({ event: "pong", ts: Date.now(), rooms: rooms.size });
                 continue;
             }
-
-            if (command.type === "leave" || command.type === "shutdown") {
+            if (command.type === "shutdown") {
                 await shutdown();
                 process.exit(0);
             }
-
-            emit({ event: "error", message: `Unknown command type: ${command.type}` });
+            if (!roomId) throw new Error(`Command ${command.type} needs room_id`);
+            if (command.type === "join") {
+                joinRoom(roomId);
+                continue;
+            }
+            if (command.type === "leave") {
+                void leaveRoom(roomId);
+                continue;
+            }
+            const call = rooms.get(roomId);
+            if (!call) throw new Error(`Not in the call of ${roomId}`);
+            void call.run(() => call.handle(command)).catch((error) => {
+                call.emit({ event: "error", message: error instanceof Error ? error.message : String(error) });
+            });
         } catch (error) {
-            emit({ event: "error", message: error instanceof Error ? error.message : String(error) });
+            emit({
+                event: "error",
+                ...(roomId ? { room_id: roomId } : {}),
+                message: error instanceof Error ? error.message : String(error),
+            });
         }
     }
 
     await shutdown();
 }
 
-// Set in main() once the MatrixRTC session exists.
+// Set in main() once the MatrixRTC session manager exists.
 let fatalCleanup = null;
 // Set as soon as the crypto store is loaded, for a startup failure before that.
 let activeCryptoStore = null;
@@ -1324,6 +1531,6 @@ main().catch(async (error) => {
         await activeCryptoStore.flush().catch((err) => logLine(`crypto store: final snapshot FAILED ${err}`));
     }
     // The Matrix client keeps the event loop alive, so exitCode alone would leave
-    // a half-started worker running (in the call, but without LiveKit audio).
+    // a half-started worker running.
     logStream.end(() => process.exit(1));
 });

@@ -18,7 +18,7 @@ from matrix_bot_common.cross_signing import ensure_cross_signing
 from i18n import Translations
 from config import Config
 from audio_queue import AudioQueue
-from call_worker_process import CallWorkerProcess
+from call_worker_process import CallWorkerHost, RoomCallHandle
 from room_player import RoomPlayer
 from saved_queues import SavedQueueStore
 from spotify import SpotifyError, is_spotify_link, resolve_spotify
@@ -135,13 +135,8 @@ class IntegratedBot:
             "" if config.WORKER_E2EE_MODE != "auto" else
             (", worker device found" if self._worker_e2ee else ", no worker device"),
         )
-        if self._worker_e2ee and config.WORKER_MAX_CALLS > 1:
-            # Each call has its own worker process, and the worker device's crypto
-            # store can't be used by two processes at once.
-            logger.warning("worker.max_calls = %d lowered to 1: call audio E2EE is on", config.WORKER_MAX_CALLS)
-            config.WORKER_MAX_CALLS = 1
         logger.info("Calls at the same time: up to %d", config.WORKER_MAX_CALLS)
-        # One call worker per call: the same environment for each, see _new_worker().
+        # One call worker process for all calls (call_worker_process.py).
         self._worker_env = {
             "MATRIX_HOMESERVER": config.MATRIX_HOMESERVER or "",
             "MATRIX_USER_ID": config.MATRIX_USER_ID or "",
@@ -159,8 +154,15 @@ class IntegratedBot:
             "WORKER_CRYPTO_STORE_FILE": str(_DATA_DIR / "worker_crypto_store.v8"),
             "WORKER_CROSS_SIGNING_KEYS_FILE": str(_DATA_DIR / "cross_signing_keys.json"),
         }
-        # Only probes whether the worker script exists (startup checks, `join`).
-        self._worker_probe = self._new_worker()
+        self._worker_host = CallWorkerHost(
+            Path(__file__).resolve().parent,
+            max_restart_attempts=config.WORKER_MAX_RESTART_ATTEMPTS,
+            heartbeat_interval=config.WORKER_HEARTBEAT_INTERVAL,
+            stop_timeout_restart_threshold=config.WORKER_STOP_TIMEOUT_RESTART_THRESHOLD,
+            env_overrides=self._worker_env,
+        )
+        if self._worker_e2ee:
+            self._worker_host.join_timeout = 120.0
         self.saved_queues = SavedQueueStore(config.SAVED_QUEUES_FILE)
         self.translations = Translations(Path(__file__).resolve().parent / "locales", Path(__file__).resolve().parent / "locales" / "custom")
         if config.BOT_LANGUAGE not in self.translations.catalogs:
@@ -521,19 +523,8 @@ class IntegratedBot:
 
     # -- rooms and their players ------------------------------------------------
 
-    def _new_worker(self) -> CallWorkerProcess:
-        worker = CallWorkerProcess(
-            Path(__file__).resolve().parent,
-            max_restart_attempts=self.config.WORKER_MAX_RESTART_ATTEMPTS,
-            heartbeat_interval=self.config.WORKER_HEARTBEAT_INTERVAL,
-            stop_timeout_restart_threshold=self.config.WORKER_STOP_TIMEOUT_RESTART_THRESHOLD,
-            env_overrides=self._worker_env,
-        )
-        if self._worker_e2ee:
-            worker.join_timeout = 120.0
-        if self._shutting_down:
-            worker.begin_shutdown()
-        return worker
+    def _new_worker(self, room_id: str) -> RoomCallHandle:
+        return self._worker_host.handle(room_id)
 
     def _all_queued_tracks(self) -> list[dict]:
         """Every room's current and upcoming tracks: their cache files stay."""
@@ -560,7 +551,7 @@ class IntegratedBot:
         call_room = self._call_room_for(room_id)
         player = self._players.get(call_room)
         if player is None:
-            player = RoomPlayer(self, call_room, self._new_worker())
+            player = RoomPlayer(self, call_room, self._new_worker(call_room))
             self._players[call_room] = player
         player.last_used = time.monotonic()
         return player
@@ -718,7 +709,7 @@ class IntegratedBot:
                 logger.info("E2EE: keys_upload one_time_key_counts=%s", getattr(upload, "one_time_key_counts", upload))
             except Exception as exc:
                 logger.warning("E2EE: keys_upload failed: %s", exc)
-        # Workers created from here on get it (CallWorkerProcess keeps this dict).
+        # A worker process started from here on gets it (CallWorkerHost keeps this dict).
         self._worker_env["MATRIX_DEVICE_ID"] = device_id
         return device_id
 
@@ -891,7 +882,7 @@ class IntegratedBot:
                 # Join another room's call; this room's commands then control it.
                 player = self._players.get(target)
                 if player is None:
-                    player = self._players[target] = RoomPlayer(self, target, self._new_worker())
+                    player = self._players[target] = RoomPlayer(self, target, self._new_worker(target))
                 player.last_used = time.monotonic()
                 if player.in_call:
                     await self.send_message(room.room_id, self._t(room.room_id, "already_joined_call", target=target))
@@ -1803,6 +1794,7 @@ class IntegratedBot:
         finally:
             # Nothing may start a track (or a worker) while we shut down.
             self._shutting_down = True
+            self._worker_host.begin_shutdown()
             self._cancel_advance_watchdog()
             players = list(self._players.values())
             for player in players:
@@ -1816,14 +1808,14 @@ class IntegratedBot:
                 self._emit_task.cancel()
             self.library.cleanup_on_shutdown()
             await self._stop_message_dispatcher()
-            await asyncio.gather(*(p.worker.stop() for p in players), return_exceptions=True)
+            await self._worker_host.shutdown()
             await self.client.close()
 
     def _run_startup_checks(self):
         warnings: list[str] = []
         self._tool_versions = self._collect_tool_versions()
 
-        if not self._worker_probe.available:
+        if not self._worker_host.available:
             warnings.append("Call worker script not found (call features disabled)")
 
         if not shutil.which("ffmpeg"):
