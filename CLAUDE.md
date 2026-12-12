@@ -29,7 +29,7 @@ docker compose up -d --build
 docker compose logs -f musicbot
 ```
 
-Requirements: Python 3.11+, Node.js 22+, ffmpeg, yt-dlp (all in PATH). No test suite exists.
+Requirements: Python 3.11+, Node.js 22+, ffmpeg, yt-dlp (all in PATH). Offline tests (fake worker, downloads and Matrix sends): `venv/bin/python tests/test_multiroom.py`, `venv/bin/python tests/test_worker_host.py`.
 
 **yt-dlp JS runtime**: yt-dlp 2026.03+ requires a JavaScript runtime for YouTube format extraction. Node.js is already installed for the call worker, so `~/.config/yt-dlp/config` contains `--js-runtimes node` to wire this up system-wide.
 
