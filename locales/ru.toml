@@ -184,7 +184,7 @@ help = """
 {prefix} audio (a) — настройки звука
 {prefix} normalize (norm) on|off — выравнивание громкости
 {prefix} fadein (fi) <мс> — плавное нарастание в начале трека (0–5000)
-{prefix} volume (v) <0-200> — громкость (логарифмическая: 50 ≈ вдвое тише)
+{prefix} volume (v) <0-200> — громкость
 {prefix} status (st) — состояние бота
 {prefix} diag (d) — диагностика
 {prefix} config (cfg) — действующие настройки

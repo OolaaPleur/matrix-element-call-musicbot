@@ -182,7 +182,7 @@
 # {prefix} audio (a) - show current audio settings
 # {prefix} normalize (norm) on|off - toggle normalization
 # {prefix} fadein (fi) <ms> - set fade-in (0-5000)
-# {prefix} volume (v) <0-200> - set volume (logarithmic: 50 = about half as loud)
+# {prefix} volume (v) <0-200> - set volume
 # {prefix} status (st) - show bot status
 # {prefix} diag (d) - show diagnostics
 # {prefix} config (cfg) - show active config
