@@ -1128,6 +1128,15 @@ class RoomCall {
         const roomId = this.roomId;
         this.log(`join begin membership_mode=${membershipMode} e2ee=${e2ee ? "on" : "off"}`);
         const room = await client.joinRoom(roomId);
+        // The client syncs with lazyLoadMembers, and the server sends a member event only
+        // once per device: a room joined later in the same worker (or after a restart) can
+        // miss the callers' member events, then js-sdk ignores their call memberships
+        // ("who is not in the room"), sends them no key and the call stays silent.
+        try {
+            await room.loadMembersIfNeeded();
+        } catch (err) {
+            this.log(`warning: loading room members failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
 
         // Clear stale call memberships left by crashed sessions with other device IDs.
         // m.call.member state keys: legacy = `_${userId}_${deviceId}`, matrix2 = `${userId}:${deviceId}`
