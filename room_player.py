@@ -697,7 +697,12 @@ class RoomPlayer:
             raise
         except Exception as exc:
             logger.error(f"Call worker playback error: {exc}")
-            if "InvalidState - failed to capture frame" not in str(exc):
+            # A failed stream that falls back to the file gets its own short message
+            # (stream_failed_retrying_from); the raw ffmpeg error with the URL is only logged.
+            if (
+                "InvalidState - failed to capture frame" not in str(exc)
+                and not self._is_retryable_stream_failure(self.tracks.current)
+            ):
                 await self.say("playback_worker_error", exc=exc)
             stream_retry_track: Optional[dict] = None
             async with self.playback_lock:
