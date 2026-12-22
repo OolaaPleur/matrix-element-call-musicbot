@@ -128,10 +128,10 @@ function leaveRtcSession(session, timeout) {
 // Media E2EE (SFrame via LiveKit), keyed by matrix-js-sdk's MatrixRTC encryption
 // manager. The keys travel as Olm-encrypted to-device messages, so the worker
 // needs a Matrix device of its own (not the bot's: nio owns that one's Olm keys),
-// created once by scripts/create_worker_device.py, with a persistent rust crypto
+// created once by src/create_worker_device.ts, with a persistent rust crypto
 // store. If anything is missing the worker plays unencrypted and says why.
 const E2EE_REQUESTED = parseBoolEnv("WORKER_E2EE", false);
-// JSON written by scripts/create_worker_device.py: user_id, device_id, access_token, store_key.
+// JSON written by src/create_worker_device.ts: user_id, device_id, access_token, store_key.
 const WORKER_DEVICE_FILE = process.env.WORKER_DEVICE_FILE || "";
 // Snapshot of the worker device's rust crypto store (see crypto-store.js).
 const WORKER_CRYPTO_STORE_FILE = process.env.WORKER_CRYPTO_STORE_FILE || "";
@@ -938,7 +938,7 @@ async function loadE2eeSetup(homeserver, userId) {
         );
     }
     if (!WORKER_DEVICE_FILE || !fs.existsSync(WORKER_DEVICE_FILE)) {
-        return off(`no worker device file (${WORKER_DEVICE_FILE || "WORKER_DEVICE_FILE unset"}); run scripts/create_worker_device.py`);
+        return off(`no worker device file (${WORKER_DEVICE_FILE || "WORKER_DEVICE_FILE unset"}); run node src/create_worker_device.ts`);
     }
     if (!WORKER_CRYPTO_STORE_FILE) return off("WORKER_CRYPTO_STORE_FILE unset");
     let device;
@@ -962,7 +962,7 @@ async function loadE2eeSetup(homeserver, userId) {
         } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
             if (/whoami failed: 401/.test(message)) {
-                return off(`worker device token rejected (${message}); recreate it with scripts/create_worker_device.py --replace`);
+                return off(`worker device token rejected (${message}); recreate it with node src/create_worker_device.ts --replace`);
             }
             if (!delayMs) throw new Error(`worker device check failed: ${message}`);
             logLine(`worker device check failed (${message}), retrying in ${delayMs / 1000}s`);
@@ -976,7 +976,7 @@ async function loadE2eeSetup(homeserver, userId) {
         restored = await cryptoStore.load();
     } catch (err) {
         if (!(err instanceof UnreadableCryptoStoreError)) throw err;
-        return off(`${err.message}; recreate the device with scripts/create_worker_device.py --replace`);
+        return off(`${err.message}; recreate the device with node src/create_worker_device.ts --replace`);
     }
     activeCryptoStore = cryptoStore;
     // Until main() installs its own handlers: a stop during startup must not
