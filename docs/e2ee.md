@@ -4,24 +4,24 @@
 
 ## Room messages
 
-Matrix room E2EE is fully supported: the bot (matrix-nio) decrypts encrypted commands and encrypts its own messages. It signs its own device with the account's cross-signing keys (`data/cross_signing_keys.json`) on every start, so its messages don't show "encrypted by a device not verified by its owner".
+Matrix room E2EE is fully supported: the bot (matrix-bot-sdk with the Rust crypto library) decrypts encrypted commands and encrypts its own messages. It signs its own device with the account's cross-signing keys (`data/cross_signing_keys.json`) on every start, so its messages don't show "encrypted by a device not verified by its owner".
 
 The bot does not subscribe to other participants' tracks (`autoSubscribe: false`), so it never receives anyone's voice.
 
 ## Cross-signing keys
 
-`scripts/setup.py` restores the keys with the account's recovery key, or leaves them to the bot on a fresh account (see [Cross-Signing](../README.md#cross-signing)).
+`src/setup.ts` restores the keys with the account's recovery key, or leaves them to the bot on a fresh account (see [Cross-Signing](../README.md#cross-signing)).
 
 To restore them later (skipped in setup, lost `data/`), run this in the bot's directory and restart the bot:
 
 ```bash
-python3 -m matrix_bot_common.restore_keys
-docker compose exec musicbot python3 -m matrix_bot_common.restore_keys   # Docker
+node src/restore_keys.ts
+docker compose run --rm -it musicbot node src/restore_keys.ts   # Docker
 ```
 
 **No recovery key?** The bot can replace the account's keys, but only when asked to: start it once with `CROSS_SIGNING_ALLOW_RESET=1` (Docker: add it under `environment:` in `docker-compose.yml`, remove it afterwards). On homeservers with OAuth login (matrix.org) the log then shows a link: open it, log in as the bot, approve the reset, and restart the bot. Everyone who verified the bot has to verify it again.
 
-**Verifying without Element access to the bot's account:** `python3 scripts/show_cross_signing_fingerprint.py` (Docker: `docker compose exec musicbot python3 scripts/show_cross_signing_fingerprint.py`) prints the bot's master key to compare with the one Element shows (**Verify manually**, where your Element version offers it).
+**Verifying without Element access to the bot's account:** `node src/show_cross_signing_fingerprint.ts` (Docker: `docker compose exec musicbot node src/show_cross_signing_fingerprint.ts`) prints the bot's master key to compare with the one Element shows (**Verify manually**, where your Element version offers it).
 
 ## Call audio E2EE
 
@@ -35,18 +35,18 @@ It needs two things.
 
 ### 1. A device of its own
 
-The keys travel as Olm-encrypted to-device messages, and the bot's own device belongs to matrix-nio, so the worker logs in as a second device of the same account. `scripts/setup.py` creates it (`data/worker_device.json`, mode 600). To create it later or replace it, stop the bot and run:
+The keys travel as Olm-encrypted to-device messages, and the bot's own device belongs to the bot's Matrix library, so the worker logs in as a second device of the same account. `src/setup.ts` creates it (`data/worker_device.json`, mode 600). To create it later or replace it, stop the bot and run:
 
 ```bash
 systemctl --user stop matrix-musicbot      # the script refuses while the bot runs
-scripts/create_worker_device.py            # --replace for a new one
+node src/create_worker_device.ts          # --replace for a new one
 ```
 
 With Docker:
 
 ```bash
 docker compose stop musicbot
-docker compose run --rm musicbot python3 scripts/create_worker_device.py
+docker compose run --rm -it musicbot node src/create_worker_device.ts
 docker compose up -d
 ```
 
@@ -70,9 +70,9 @@ If E2EE is on but can't work, the worker logs why, says so in the room (with `"a
 
 | Reason | Fix |
 |---|---|
-| no `data/worker_device.json` | run `scripts/create_worker_device.py` |
+| no `data/worker_device.json` | run `node src/create_worker_device.ts` |
 | rtc-node not patched | `python3 call_worker/patches/apply-pr768.py` after `bun install` |
-| device token rejected (401) or belongs to another device | `scripts/create_worker_device.py --replace` |
-| crypto store unreadable (`worker_crypto_store.v8.unreadable` exists) | `scripts/create_worker_device.py --replace` |
+| device token rejected (401) or belongs to another device | `node src/create_worker_device.ts --replace` |
+| crypto store unreadable (`worker_crypto_store.v8.unreadable` exists) | `node src/create_worker_device.ts --replace` |
 
 A homeserver that is merely unreachable doesn't switch E2EE off: the worker start fails and is retried.

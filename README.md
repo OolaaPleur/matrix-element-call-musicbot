@@ -10,7 +10,6 @@ Originally based on [SultanAlburaq/matrix-element-call-musicbot](https://github.
 
 Related projects:
 - [matrix-element-call-scrobbler](https://github.com/OolaaPleur/matrix-element-call-scrobbler) — scrobbles what this bot plays to Last.fm for everyone in the call
-- [matrix-element-call-common](https://github.com/OolaaPleur/matrix-element-call-common) — shared cross-signing code
 
 > [!TIP]
 > Issues and pull requests are welcome: bug reports, ideas, translations, fixes. [Open an issue](https://github.com/OolaaPleur/matrix-element-call-musicbot/issues) · [pull requests](https://github.com/OolaaPleur/matrix-element-call-musicbot/pulls)
@@ -19,6 +18,7 @@ Related projects:
 
 - [Features](#features)
 - [Install](#install)
+- [Upgrading from the Python version](#upgrading-from-the-python-version)
 - [Commands](#commands)
 - [Configuration](#configuration)
 - [Companion Scrobbler Bot](#companion-scrobbler-bot)
@@ -43,7 +43,7 @@ Each room has its own queue, volume and history. The bot can be in several rooms
 
 You need a Matrix account for the bot, Git and Docker with Compose v2 (`docker compose version` must work; on Windows see [Prerequisites on Windows](#prerequisites-on-windows)). The bot runs from the prebuilt image `ghcr.io/oolaapleur/matrix-element-call-musicbot`; the clone only provides `docker-compose.yml` and the example config.
 
-`scripts/setup.py` asks for the bot's user ID and password and for your own user ID (the bot joins rooms you invite it to; Enter to skip). It logs the bot in (the login is kept in the data volume, the config holds no secrets), restores the cross-signing keys with the account's recovery key ([Cross-Signing](#cross-signing)) and creates the call worker's device for encrypted call audio. Run it again if a step failed: done steps are skipped.
+`src/setup.ts` asks for the bot's user ID and password and for your own user ID (the bot joins rooms you invite it to; Enter to skip). It logs the bot in (the login is kept in the data volume, the config holds no secrets), restores the cross-signing keys with the account's recovery key ([Cross-Signing](#cross-signing)) and creates the call worker's device for encrypted call audio. Run it again if a step failed: done steps are skipped.
 
 ### Linux
 
@@ -55,7 +55,7 @@ cp config/config.example.toml config/config.toml
 nano config/config.toml          # settings (optional, the defaults work)
                                  # e.g. [bot] scrobbler_events = true for the companion scrobbler
 
-docker compose run --rm musicbot python3 scripts/setup.py   # login, cross-signing keys, call worker device
+docker compose run --rm musicbot node src/setup.ts   # login, cross-signing keys, call worker device
 docker compose up -d             # start the bot
 docker compose logs -f           # watch it start (Ctrl+C to stop watching)
 ```
@@ -76,7 +76,7 @@ To change setup's answers later (another bot account, who may invite it, the cro
 
 ```bash
 docker compose stop
-docker compose run --rm musicbot python3 scripts/setup.py
+docker compose run --rm musicbot node src/setup.ts
 docker compose up -d
 ```
 
@@ -110,7 +110,7 @@ Copy-Item .\config\config.example.toml .\config\config.toml
 notepad .\config\config.toml     # settings (optional, the defaults work)
                                  # e.g. [bot] scrobbler_events = true for the companion scrobbler
 
-docker compose run --rm musicbot python3 scripts/setup.py
+docker compose run --rm musicbot node src/setup.ts
 docker compose up -d
 docker compose logs -f
 ```
@@ -119,8 +119,55 @@ Updating and changing setup's answers work with the same commands as on Linux.
 
 ### Other ways
 
-- **Build the image yourself** (e.g. with your own changes): uncomment `build: .` in `docker-compose.yml` and run `docker compose up -d --build`. The build fetches the shared library from GitHub, no second clone needed.
+- **Build the image yourself** (e.g. with your own changes): uncomment `build: .` in `docker-compose.yml` and run `docker compose up -d --build`. The build downloads the npm packages, the native crypto library and yt-dlp.
 - **Without Docker** (Linux): see [docs/install-raw.md](docs/install-raw.md), including a systemd unit.
+
+## Upgrading from the Python version
+
+Version 2 is a TypeScript rewrite (`@vector-im/matrix-bot-sdk` instead of `matrix-nio`; Node 24 runs the source directly, no build step). Same commands, same `config/config.toml`, same saved queues, room languages, audio cache and call worker device. The one thing that can't carry over is the bot's E2EE session: the Python version's keys (`data/crypto_store`) don't fit the new library, so the bot logs in as a **new device** of the same Matrix account.
+
+What `src/setup.ts` does when it finds a Python install:
+
+1. asks once for the bot's **password** (not stored; or pass it in `MUSICBOT_BOT_PASSWORD` or on standard input), logs in as a new device and keeps its login and keys in `data/bot-sdk/`;
+2. signs the new device with the cross-signing keys in `data/cross_signing_keys.json`, so nobody has to verify the bot again (without that file it asks for the recovery key);
+3. leaves the Python bot's login and crypto store as they are and does **not** log its device out, so going back works.
+
+If it is interrupted after the login, run it again: it carries on with the same new device.
+
+With Docker. The first command notes which image you run now, for going back; keep its output:
+
+```bash
+docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/oolaapleur/matrix-element-call-musicbot:latest
+git pull
+docker compose pull
+docker compose down                                       # stop the old bot first
+docker compose run --rm -it musicbot node src/setup.ts    # asks for the password
+docker compose up -d
+docker compose logs -f
+```
+
+Without Docker (Node.js 24 or newer; see [docs/install-raw.md](docs/install-raw.md)):
+
+```bash
+systemctl --user stop matrix-musicbot        # or however you run it
+git pull
+npm ci
+npm rebuild @matrix-org/matrix-sdk-crypto-nodejs --ignore-scripts=false   # only if npm has ignore-scripts=true
+bun install --cwd call_worker --frozen-lockfile
+python3 call_worker/patches/apply-pr768.py
+node src/setup.ts
+```
+
+Then change the unit's `ExecStart` to `node src/main.ts` (see [the unit](docs/install-raw.md#systemd-user-service)), `systemctl --user daemon-reload` and start it.
+
+When the new version works, remove the old device: in Element, logged in as the bot, Settings → Sessions → the old `musicbot` session (the setup prints its ID) → Sign out.
+
+### Going back to the Python version
+
+Do this before you remove the old device, and never run both versions at once. The Python bot's login and crypto store are untouched, and both versions use the same saved queues, languages and cache.
+
+- **Docker:** `docker compose down`, pin the old image in `docker-compose.yml`, then `docker compose up -d`. Use the digest you noted (`image: ghcr.io/oolaapleur/matrix-element-call-musicbot@sha256:…`). If you didn't note it: CI tags every image with its commit, so the last Python one is `image: ghcr.io/oolaapleur/matrix-element-call-musicbot:0b18e10b859d0288df40259aecd590270bf53028`.
+- **Without Docker:** stop the bot, `git checkout 0b18e10` (the last Python commit, also tagged `v1.0.0`), set `ExecStart` back to `venv/bin/python main.py`, `systemctl --user daemon-reload`, start. The old `venv/` and the `matrix-element-call-common` clone next to the bot are still needed, so keep them until you're sure.
 
 ## Commands
 
@@ -217,7 +264,7 @@ To change some messages, edit `locales/custom/en.toml` or `locales/custom/ru.tom
 
 ## Cross-Signing
 
-The bot signs its own device with the account's cross-signing keys, so its messages don't show "encrypted by a device not verified by its owner". `scripts/setup.py` takes care of the keys:
+The bot signs its own device with the account's cross-signing keys, so its messages don't show "encrypted by a device not verified by its owner". `src/setup.ts` takes care of the keys:
 
 - **The account was set up in Element** (the usual case: Element asked you to set up recovery when you created the account): setup asks for that **recovery key** to restore the keys.
 - **A fresh account** with no keys yet: the bot creates them on first start.
@@ -250,7 +297,7 @@ Verification adds the green shield: it confirms to you that this bot is really y
 
 ## Data and Backups
 
-Everything the bot keeps lives in `data/` (the `musicbot_data` volume with Docker): its login, E2EE keys, cross-signing keys, saved queues and room languages. Back it up while the bot is stopped; the crypto files can't be recreated without side effects. Downloaded tracks (`musicbot_cache`) can be left out. What each file is, and how to rotate the access token: [docs/data.md](docs/data.md).
+Everything the bot keeps lives in `data/` (the `musicbot_data` volume with Docker): its login, E2EE keys (`bot-sdk/`), cross-signing keys, saved queues and room languages. Back it up while the bot is stopped; the crypto files can't be recreated without side effects. Downloaded tracks (`musicbot_cache`) can be left out. What each file is, and how to rotate the access token: [docs/data.md](docs/data.md).
 
 ## License
 

@@ -10,6 +10,7 @@ call_worker/call_worker.log*
 call_worker.log*
 config.toml
 .env
+systemd/
 # left over from the Python version
 venv/
 __pycache__/

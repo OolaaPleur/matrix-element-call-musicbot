@@ -4,37 +4,34 @@
 
 Use this only if you want to run directly on the host. Linux only; on Windows use Docker Desktop.
 
-Requires: Python 3.11+, Node.js 22+, Bun (installs the call worker's dependencies), ffmpeg, yt-dlp.
+Requires: Node.js 24 or newer (`node --version`), Bun (installs the call worker's dependencies), Python 3 (only for the call worker's patch), ffmpeg, yt-dlp. There is no build step: Node runs the TypeScript source directly.
 
 ```bash
-# Clone this repo and the shared library as siblings
 git clone https://github.com/OolaaPleur/matrix-element-call-musicbot
-git clone https://github.com/OolaaPleur/matrix-element-call-common
 cd matrix-element-call-musicbot
 
-python3 -m venv venv
-source venv/bin/activate
-
-pip install -r requirements.txt   # resolves ../matrix-element-call-common automatically
+npm ci
+# Some setups turn npm install scripts off (ignore-scripts=true). The crypto library needs its script
+# to fetch the native library, so run it by hand then:
+npm rebuild @matrix-org/matrix-sdk-crypto-nodejs --ignore-scripts=false
 bun install --cwd call_worker --frozen-lockfile
 python3 call_worker/patches/apply-pr768.py   # rtc-node fix for call audio E2EE, see docs/e2ee.md
 
 cp config/config.example.toml config/config.toml
 nano config/config.toml               # settings (optional, the defaults work)
                                       # e.g. [bot] scrobbler_events = true for the companion scrobbler
-python3 scripts/setup.py              # login, cross-signing keys, call worker device
+node src/setup.ts                     # login, cross-signing keys, call worker device
 
-python3 main.py
+node src/main.ts
 ```
 
-> [!NOTE]
-> `requirements.txt` references `../matrix-element-call-common` (the shared library). Both repos must be cloned into the same parent directory.
+Exit code 78 means "not set up yet", "bad config" or "the access token was rejected": fix that or run `node src/setup.ts` again. To change setup's answers later, stop the bot and run `node src/setup.ts`: when everything is set up, it asks what to change.
 
-To change setup's answers later, stop the bot and run `python3 scripts/setup.py` again: when everything is set up, it asks what to change.
+Upgrading an install of the Python version: [Upgrading from the Python version](../README.md#upgrading-from-the-python-version).
 
 ## systemd user service
 
-To keep it running, `~/.config/systemd/user/matrix-musicbot.service` (the name `rotate_access_token.py --restart` restarts):
+To keep it running, `~/.config/systemd/user/matrix-musicbot.service` (the name `rotate_access_token.ts --restart` restarts; adjust the paths to your clone and to where `node` is):
 
 ```ini
 [Unit]
@@ -44,10 +41,13 @@ Wants=network-online.target
 
 [Service]
 WorkingDirectory=%h/matrix-element-call-musicbot
-ExecStart=%h/matrix-element-call-musicbot/venv/bin/python main.py
-Environment=PYTHONUNBUFFERED=1
+# yt-dlp is often in ~/.local/bin
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+ExecStart=/usr/bin/node src/main.ts
 Restart=on-failure
 RestartSec=30
+# 78: not set up, or the token was rejected; restarting cannot help
+RestartPreventExitStatus=78
 
 [Install]
 WantedBy=default.target

@@ -1,7 +1,7 @@
 # Copy to config/config.toml
 
 # Every setting here is optional; the defaults work.
-# The bot's login comes from scripts/setup.py (data/credentials.json);
+# The bot's login comes from src/setup.ts (data/bot-sdk/, data/credentials.json);
 # run it again to change the account or who may invite the bot.
 
 [bot]
@@ -10,7 +10,7 @@ command_prefix = "!m"    # prefix for all bot commands (e.g. "!m play")
 language = "en"          # default language of chat messages (locales/*.toml, locales/custom/*.toml); "!m lang" sets it per room
 history_limit = 10
 auto_accept_invites = false
-# auto_accept_invites_from = ["@youruser:matrix.org", "@friend:matrix.org"]  # only accept invites from these users (overrides auto_accept_invites); replaces the users from setup.py
+# auto_accept_invites_from = ["@youruser:matrix.org", "@friend:matrix.org"]  # only accept invites from these users (overrides auto_accept_invites); replaces the users from the setup
 # Send track_started/track_finished room events for the companion scrobbler bot.
 # Leave off without it: two extra sends per track use up the homeserver's rate
 # limit and slow down command replies after a few quick skips.
@@ -57,7 +57,7 @@ membership_mode = "legacy" # legacy | matrix2_auto | matrix2
 stereo = true # false = mono (voice-style)
 audio_bitrate_kbps = 128 # Opus max bitrate; 0 = LiveKit's default
 # Encrypt call audio (LiveKit media E2EE, as Element Call does). Needs the worker
-# device (scripts/create_worker_device.py) and the rtc-node patch
+# device (src/create_worker_device.ts) and the rtc-node patch
 # (call_worker/patches/apply-pr768.py).
 #   auto:  on once the worker device exists, silently off before that
 #   true:  on; if it can't be, the bot says so in the room and plays unencrypted
