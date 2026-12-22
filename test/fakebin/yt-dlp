@@ -1,0 +1,19 @@
+#!/usr/bin/env node
+// Fake yt-dlp for the end-to-end tests: "videos" are named after the query; the download is a copy of
+// FAKE_AUDIO. Every call is appended to FAKE_YTDLP_LOG. No network.
+const fs = require("fs");
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("fake"); process.exit(0); }
+const out = args.indexOf("-o");
+const target = out >= 0 ? args[args.length - 1] : args[args.length - 1];
+if (process.env.FAKE_YTDLP_LOG) fs.appendFileSync(process.env.FAKE_YTDLP_LOG, JSON.stringify({ download: out >= 0, target }) + "\n");
+
+const name = /^ytsearch\d+:(.*)$/.exec(target)?.[1] ?? new URL(target).searchParams.get("v");
+const id = name.replace(/\s+/g, "-");
+const info = { id, webpage_url: `https://www.youtube.com/watch?v=${id}`, title: `Test Artist - Song ${id}`, duration: 30, channel: "Test Channel", url: "" };
+if (out >= 0) {
+    fs.copyFileSync(process.env.FAKE_AUDIO, args[out + 1].replace("%(ext)s", "opus"));
+    if (args.includes("--dump-json")) console.log(JSON.stringify(info));
+} else {
+    console.log(JSON.stringify(info));
+}
