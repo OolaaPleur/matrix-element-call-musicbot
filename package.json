@@ -1,0 +1,25 @@
+{
+  "name": "matrix-element-call-musicbot",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Matrix bot that plays music into Element Call, controlled by chat commands",
+  "scripts": {
+    "start": "node src/main.ts",
+    "setup": "node src/setup.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-force-exit --test-concurrency=1 --test-timeout=600000 test/*.test.ts",
+    "test:unit": "node --test --test-force-exit test/boundary.test.ts test/call_worker.test.ts"
+  },
+  "dependencies": {
+    "@matrix-org/matrix-sdk-crypto-nodejs": "0.7.0",
+    "@vector-im/matrix-bot-sdk": "0.12.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "7.0.2"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
