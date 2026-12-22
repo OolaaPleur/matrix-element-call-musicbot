@@ -14,35 +14,31 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.11"
-
-      - name: Install Python deps
-        run: |
-          python -m pip install --upgrade pip
-          # requirements.txt has matrix-bot-common as a sibling editable checkout
-          grep -v '^-e ' requirements.txt > /tmp/requirements.txt
-          pip install -r /tmp/requirements.txt "matrix-bot-common @ https://github.com/OolaaPleur/matrix-element-call-common/archive/refs/heads/master.tar.gz"
-
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
 
-      - name: Install Node deps (call_worker)
+      - name: Install
         run: |
+          npm ci --ignore-scripts
+          npm rebuild @matrix-org/matrix-sdk-crypto-nodejs --ignore-scripts=false
           bun install --cwd call_worker --frozen-lockfile
-          python call_worker/patches/apply-pr768.py
+          python3 call_worker/patches/apply-pr768.py
 
-      - name: Checks
+      - name: Type check
+        run: npm run typecheck
+
+      # The tests that need a throwaway Synapse or the old Python bot (test/e2e, test/migration,
+      # test/parity) are not run here; run `npm test` locally with them (see CLAUDE.md).
+      - name: Unit tests
+        run: npm run test:unit
+
+      - name: Call worker checks
         run: |
-          python -m compileall -q *.py scripts
-          python -c "from pathlib import Path; from i18n import Translations; Translations(Path('locales'), Path('locales/custom'))"
           node --check call_worker/src/join_call.js
           (cd call_worker && node test/crypto-store.test.cjs && node test/pr768-encode.test.cjs)
 
