@@ -1,0 +1,879 @@
+// Playback in one room's call: its queue, timers, call worker and scrobbler play (port of room_player.py).
+//
+// The bot keeps one RoomPlayer per call room; what all rooms share (Matrix client, downloads and audio
+// cache, chat and scrobbler event queues, translations) stays on the bot and is reached through `this.bot`.
+import { randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
+import { CancelledError, Mutex, Task, abortable, settledWithin, sleep, throwIfAborted } from "./aio.ts";
+import { AudioQueue, TrackQueue, type Downloaded, type Result, type StreamSource } from "./audio_queue.ts";
+import type { IntegratedBot } from "./bot.ts";
+import type { CallHandle, WorkerEvent } from "./call_worker.ts";
+import type { Config } from "./config.ts";
+import { errText, makeLogger } from "./log.ts";
+import { detectSource, displayTitle, extractMetadata, type Track } from "./track_meta.ts";
+
+const log = makeLogger("room_player");
+
+export const EVT_TRACK_STARTED = "dev.elementcall.musicbot.track_started";
+export const EVT_TRACK_FINISHED = "dev.elementcall.musicbot.track_finished";
+export const BOT_KIND = "matrix-element-call-musicbot";
+const LOADER_POLL_MS = 500; // how soon the playlist loader notices the queue ran dry
+export const tunables = { idlePlayerSeconds: 60 }; // an unused player without call or queue is dropped after this
+
+export const now = (): number => performance.now() / 1000;
+const wall = (): number => Date.now() / 1000;
+
+interface ActivePlay {
+  playId: string;
+  startedAt: number;
+  startedParticipants: Set<string>;
+  durationS: number;
+  finished: boolean;
+}
+
+export interface AudioSettings {
+  normalizeAudio?: boolean;
+  fadeInMs?: number;
+  volumePercent?: number;
+}
+
+type SayOptions = { priority?: "critical" | "normal" | "noisy" };
+
+export class RoomPlayer {
+  readonly bot: IntegratedBot;
+  readonly roomId: string;
+  readonly config: Config;
+  readonly library: AudioQueue;
+  readonly tracks = new TrackQueue();
+  readonly worker: CallHandle;
+
+  private autoAdvanceTask: Task | null = null;
+  private playbackTask: Task | null = null;
+  private backgroundTask: Task | null = null;
+  /** Sources the background loader hasn't downloaded yet (shared with `shuffle`). */
+  pendingSources: string[] | null = null;
+  /** Title/duration of the not yet loaded playlist tracks, by source URL (for `queue`). */
+  pendingInfo = new Map<string, Track>();
+  private prefetchTask: Task | null = null;
+  currentTrackStartedAt: number | null = null;
+  // Pause state: monotonic time and wall time when paused (null = playing)
+  pausedAt: number | null = null;
+  pausedWall: number | null = null;
+  playbackGeneration = 0;
+  readonly playbackLock = new Mutex();
+  // `play` and `load` change the queue in steps: one at a time per room.
+  readonly playRequestLock = new Mutex();
+  lastSkipAt = -Infinity;
+  private restartFailedNotified = false;
+  activePlay: ActivePlay | null = null;
+  /** time of the last command for this room (see `idle`). */
+  lastUsed = now();
+  /** Other users in the call as the worker last reported them (null = no report yet). */
+  callOthers: number | null = null;
+  private aloneTask: Task | null = null;
+
+  constructor(bot: IntegratedBot, roomId: string, worker: CallHandle) {
+    this.bot = bot;
+    this.roomId = roomId;
+    this.config = bot.config;
+    this.library = bot.library;
+    this.worker = worker;
+    this.worker.setEventHandler((e) => this.onWorkerEvent(e));
+  }
+
+  // ── helpers ───────────────────────────────────────────────────────────────
+
+  private t(key: string, values: Record<string, unknown> = {}): string {
+    return this.bot.t(this.roomId, key, values);
+  }
+
+  /** A translated chat message in this room. */
+  say(key: string, values: Record<string, unknown> = {}, o: SayOptions = {}): void {
+    this.bot.sendMessage(this.roomId, this.t(key, values), o.priority);
+  }
+
+  get inCall(): boolean {
+    return this.worker.running && this.worker.roomId === this.roomId;
+  }
+
+  /** In the call, joining or reconnecting: counts towards the call limit. */
+  get wantsCall(): boolean {
+    return this.worker.running || this.worker.desiredRoomId !== null;
+  }
+
+  /** Nothing to keep and not used for a minute: the bot may drop it. The minute (and the locks) cover a
+   *  command still working with this player, e.g. a `play` still downloading before it joins. */
+  get idle(): boolean {
+    return !this.wantsCall && this.tracks.current === null && !this.tracks.queue.length &&
+      !this.backgroundLoadAlive() && !this.playRequestLock.locked && !this.playbackLock.locked &&
+      now() - this.lastUsed > tunables.idlePlayerSeconds;
+  }
+
+  // ── audio settings ────────────────────────────────────────────────────────
+  // Per room: normalize/fadein/volume change only this room's call. Kept on the bot, so they
+  // outlive an idle player; the config gives the starting values. Not saved across restarts.
+
+  get normalizeAudio(): boolean {
+    return this.bot.roomAudio.get(this.roomId)?.normalizeAudio ?? this.config.NORMALIZE_AUDIO;
+  }
+
+  get fadeInMs(): number {
+    return this.bot.roomAudio.get(this.roomId)?.fadeInMs ?? this.config.FADE_IN_MS;
+  }
+
+  get volumePercent(): number {
+    return this.bot.roomAudio.get(this.roomId)?.volumePercent ?? this.config.VOLUME_PERCENT;
+  }
+
+  async setAudio(settings: AudioSettings): Promise<void> {
+    this.bot.roomAudio.set(this.roomId, { ...this.bot.roomAudio.get(this.roomId), ...settings });
+    await this.applyAudioSettings();
+  }
+
+  async applyAudioSettings(): Promise<void> {
+    if (!this.worker.running) return;
+    await this.worker.setAudioSettings(this.normalizeAudio, this.fadeInMs, this.volumePercent);
+  }
+
+  // ── call ──────────────────────────────────────────────────────────────────
+
+  async join(announceIfAlreadyJoined = false): Promise<boolean> {
+    if (this.inCall) {
+      if (announceIfAlreadyJoined) this.say("already_joined_room_call");
+      return true;
+    }
+    if (!this.worker.available) {
+      this.worker.release();
+      this.say("call_worker_not_found");
+      return false;
+    }
+    try {
+      await this.worker.start(this.roomId);
+    } catch (e) {
+      this.worker.release();
+      this.say("failed_join_element_call", { exc: e instanceof Error ? e.message : String(e) });
+      return false;
+    }
+    this.say("joined_element_call");
+    await this.applyAudioSettings();
+    await this.playbackLock.run(async () => {
+      if (this.tracks.current) await this.syncCurrentTrack(true);
+    });
+    return true;
+  }
+
+  async leave(): Promise<void> {
+    this.cancelAloneTimer();
+    // The auto-advance timer would otherwise fire after the track's end,
+    // pop the next track and post "not joined in this room call".
+    this.cancelAutoAdvance();
+    this.cancelPlaybackWait();
+    this.cancelBackgroundLoad();
+    this.cancelStreamPrefetch();
+    // Under the lock: a track change in progress would otherwise start the
+    // next track after we left (or in the new worker).
+    await this.playbackLock.run(async () => {
+      this.cancelAutoAdvance();
+      this.cancelPlaybackWait();
+      this.emitTrackFinished("stopped");
+      this.currentTrackStartedAt = null;
+      await this.worker.stop();
+    });
+  }
+
+  /** Stop playback and clear the queue; stays in the call. */
+  async stop(): Promise<void> {
+    this.cancelAutoAdvance();
+    this.cancelPlaybackWait();
+    this.cancelBackgroundLoad();
+    this.cancelStreamPrefetch();
+    // Under the lock: otherwise a track change in progress plays the next track after "Stopped".
+    await this.playbackLock.run(async () => {
+      this.cancelAutoAdvance();
+      this.cancelPlaybackWait();
+      this.emitTrackFinished("stopped");
+      const cleanup = this.tracks.tracks();
+      this.tracks.clearQueue();
+      this.tracks.current = null;
+      this.currentTrackStartedAt = null;
+      this.pausedAt = null;
+      this.pausedWall = null;
+      for (const track of cleanup) this.library.maybeDeleteTrackFile(track, "after_playback");
+      await this.worker.stopPlayback(true);
+    });
+  }
+
+  /** Bot shutdown: cancel everything, close the play for the scrobbler, leave. */
+  shutdown(): void {
+    this.worker.beginShutdown();
+    this.cancelAloneTimer();
+    this.cancelAutoAdvance();
+    this.cancelPlaybackWait();
+    this.cancelBackgroundLoad();
+    this.cancelStreamPrefetch();
+    // The track playing now ends here: close it for the scrobbler.
+    if (this.activePlay !== null) this.emitTrackFinished("stopped");
+  }
+
+  // ── scrobbler play tracking ───────────────────────────────────────────────
+
+  /** Seconds the active play has been audible (a pause in progress doesn't count). */
+  playedSeconds(): number {
+    if (!this.activePlay) return 0;
+    const end = this.pausedWall ?? wall();
+    return Math.max(0, Math.trunc(end - this.activePlay.startedAt));
+  }
+
+  emitTrackFinished(reason: "finished" | "skipped" | "stopped" | "error", playedS?: number): void {
+    const play = this.activePlay;
+    if (play === null || play.finished) return;
+    play.finished = true;
+    const played = Math.trunc(playedS ?? this.playedSeconds());
+    const current = new Set(this.bot.getCallParticipants(this.roomId));
+    const eligible = [...play.startedParticipants].filter((u) => current.has(u));
+    this.bot.queueEmit(this.roomId, EVT_TRACK_FINISHED, {
+      play_id: play.playId,
+      played_s: played,
+      reason,
+      finished_at: Math.trunc(wall()),
+      eligible_participants: eligible,
+    }, `reason=${reason} played_s=${played} eligible=${JSON.stringify(eligible)}`);
+    this.activePlay = null;
+  }
+
+  /** New active play for the scrobbler; announces it if the metadata is usable. */
+  startPlayTracking(track: Track): void {
+    const [artist, trackName, album, quality] = extractMetadata(track);
+    const playId = randomUUID();
+    const participants = this.bot.getCallParticipants(this.roomId);
+    const startedAt = Math.trunc(wall());
+    const durationS = Math.trunc(Number(track.duration) || 0);
+    this.activePlay = { playId, startedAt, startedParticipants: new Set(participants), durationS, finished: false };
+    if (!(artist && trackName)) {
+      log.info(`Skipping track_started emit: no artist/track metadata (play_id=${playId} title=${JSON.stringify(track.title)} ` +
+        `channel=${JSON.stringify(track.channel)} uploader=${JSON.stringify(track.uploader)})`);
+      return;
+    }
+    const sourceUrl = track.source_url ?? "";
+    this.bot.queueEmit(this.roomId, EVT_TRACK_STARTED, {
+      play_id: playId,
+      source: detectSource(sourceUrl),
+      source_url: sourceUrl,
+      artist,
+      track: trackName,
+      album,
+      duration_s: durationS,
+      metadata_quality: quality,
+      started_at: startedAt,
+      call_participants: participants,
+      emitter: { user_id: this.bot.userId, kind: BOT_KIND },
+    }, `track=${artist} - ${trackName} quality=${quality} participants=${JSON.stringify(participants)}`);
+  }
+
+  // ── queue info ────────────────────────────────────────────────────────────
+
+  nextTrackTitle(): string | null {
+    return this.tracks.queue.length ? displayTitle(this.tracks.queue[0]) : null;
+  }
+
+  currentTrackRemainingSeconds(): number | null {
+    const duration = this.tracks.current?.duration;
+    if (duration == null || this.currentTrackStartedAt === null) return null;
+    const elapsed = Math.max(0, (this.pausedAt ?? now()) - this.currentTrackStartedAt);
+    return Math.max(0, duration - elapsed);
+  }
+
+  autoAdvanceActive(): boolean {
+    return this.autoAdvanceTask !== null && !this.autoAdvanceTask.done;
+  }
+
+  // ── playback ──────────────────────────────────────────────────────────────
+
+  cancelAutoAdvance(): void {
+    if (this.autoAdvanceTask && !this.autoAdvanceTask.done) {
+      this.autoAdvanceTask.cancel();
+      log.info(`Cancelled auto-advance timer (${this.roomId})`);
+    }
+    this.autoAdvanceTask = null;
+  }
+
+  static trackSourceRef(track: Track | null | undefined): string | null {
+    return track?.active_source || track?.file || track?.stream_url || null;
+  }
+
+  private async playTrackInWorker(track: Track, preStop = true): Promise<[number, string | null]> {
+    this.pausedAt = null;
+    this.pausedWall = null;
+    if (preStop && this.worker.state === "playing") await this.worker.stopPlayback(true, 3000);
+    let source: string;
+    if (track.file) {
+      source = track.file;
+      await this.worker.play(source, track.title);
+    } else if (track.stream_url) {
+      source = track.stream_url;
+      await this.worker.playStream(source, track.title);
+    } else {
+      throw new Error("Track has neither file nor stream source");
+    }
+    track.active_source = source;
+    this.playbackGeneration++;
+    return [this.playbackGeneration, RoomPlayer.trackSourceRef(track)];
+  }
+
+  private watchPlayback(generation: number, sourceRef: string | null): void {
+    this.playbackTask = new Task((signal) => this.waitForWorkerPlayback(generation, sourceRef, signal), "playback watcher");
+  }
+
+  cancelStreamPrefetch(): void {
+    this.prefetchTask?.cancel();
+    this.prefetchTask = null;
+  }
+
+  private async prefetchCurrentTrackFile(sourceUrl: string, generation: number, signal: AbortSignal): Promise<void> {
+    const [ok, result] = await this.library.downloadAudio(sourceUrl, signal);
+    if (!ok) return;
+    await this.playbackLock.run(async () => {
+      if (generation !== this.playbackGeneration) return;
+      const current = this.tracks.current;
+      if (!current || current.source_url !== sourceUrl) return;
+      current.file = result.file;
+      current.non_cacheable = result.non_cacheable;
+      // Only if this track's playback really is over (its watcher is gone). The worker state alone
+      // says "joined" for ~1 s after a stream play starts, and a cached file arrives faster than that.
+      const watcher = this.playbackTask;
+      if (this.tracks.loopMode && (watcher === null || watcher.done) && this.worker.state !== "playing") {
+        try {
+          await this.advanceQueue({ forceNext: false, preStop: false });
+        } catch (e) {
+          log.exception("Failed to resume loop playback after stream prefetch", e);
+        }
+      }
+    }, signal);
+  }
+
+  private async retryStreamTrackAsFile(track: Track, signal?: AbortSignal): Promise<boolean> {
+    if (!track.source_url) return false;
+    const [ok, result] = await this.library.downloadAudio(track.source_url, signal);
+    throwIfAborted(signal);
+    if (!ok) return false;
+    track.file = result.file;
+    track.non_cacheable = result.non_cacheable;
+    let generation: number, sourceRef: string | null;
+    try {
+      [generation, sourceRef] = await this.playTrackInWorker(track, false);
+    } catch {
+      return false;
+    }
+    this.currentTrackStartedAt = now();
+    this.watchPlayback(generation, sourceRef);
+    this.armAutoAdvance(track.duration, generation, sourceRef);
+    return true;
+  }
+
+  private shouldStreamFirstIdle(): boolean {
+    return this.config.STREAM_FIRST_IDLE && this.tracks.current === null && !this.tracks.queue.length && this.worker.state !== "playing";
+  }
+
+  async tryStreamFirstIdlePlay(args: string): Promise<boolean> {
+    if (!this.shouldStreamFirstIdle()) return false;
+
+    let joinOk: boolean, resolved: Result<StreamSource>;
+    try {
+      [joinOk, resolved] = await Promise.all([this.bot.joinCall(this), this.library.resolveStreamSource(args)]);
+    } catch (e) {
+      log.warn(`Stream-first resolve failed, falling back to file download: ${errText(e)}`);
+      return false;
+    }
+    const [success, result] = resolved;
+    if (!joinOk || !success) return false;
+
+    const sourceUrl = result.source_url;
+    if (this.tracks.hasSource(sourceUrl)) {
+      this.say("track_already_playing_queued", { prefix: this.bot.prefix });
+      return true;
+    }
+    const title = result.title || "track";
+    const track: Track = {
+      title,
+      duration: result.duration,
+      source_url: sourceUrl,
+      stream_url: result.stream_url,
+      non_cacheable: true,
+      artist: result.artist,
+      track: result.track,
+      album: result.album,
+      channel: result.channel,
+      uploader: result.uploader,
+    };
+
+    const previousCurrent = this.tracks.current;
+    const previousStartedAt = this.currentTrackStartedAt;
+    this.cancelStreamPrefetch();
+    let generation = 0;
+    try {
+      await this.playbackLock.run(async () => {
+        this.tracks.current = track;
+        let sourceRef: string | null;
+        [generation, sourceRef] = await this.playTrackInWorker(track, false);
+        this.currentTrackStartedAt = now();
+        this.bot.pushPlayHistory(this.roomId, track);
+        this.watchPlayback(generation, sourceRef);
+        this.armAutoAdvance(track.duration, generation, sourceRef);
+      });
+    } catch (e) {
+      log.warn(`Stream-first playback start failed, falling back to file download: ${errText(e)}`);
+      await this.playbackLock.run(() => {
+        if (this.tracks.current === track) {
+          this.tracks.current = previousCurrent;
+          this.currentTrackStartedAt = previousStartedAt;
+        }
+      });
+      return false;
+    }
+
+    this.say("now_playing", { title: displayTitle(track) || title });
+    this.startPlayTracking(track);
+
+    if (this.config.STREAM_PREFETCH_CURRENT && sourceUrl) {
+      const g = generation;
+      this.prefetchTask = new Task((signal) => this.prefetchCurrentTrackFile(sourceUrl, g, signal), "stream prefetch");
+    }
+    return true;
+  }
+
+  armAutoAdvance(duration: number | null | undefined, expectedGeneration?: number, expectedSource: string | null = null): void {
+    if (this.tracks.loopMode) {
+      log.info("Loop mode enabled - auto-advance disabled");
+      return;
+    }
+    if (duration == null) {
+      log.warn("No duration available - auto-advance disabled for this track");
+      return;
+    }
+    this.cancelAutoAdvance();
+    const generation = expectedGeneration ?? this.playbackGeneration;
+    this.autoAdvanceTask = new Task((signal) => this.autoAdvanceTimer(duration, generation, expectedSource, signal), "auto-advance");
+  }
+
+  /** Replay the current track on a new worker process, under the playback lock. The restart/recovery
+   *  event can arrive in the middle of a track change: replaying right away would start the track twice.
+   *  If a track was started after the event, the new worker is already playing it. */
+  private scheduleResync(): void {
+    const generation = this.playbackGeneration;
+    this.bot.trackTask(this.playbackLock.run(async () => {
+      if (generation !== this.playbackGeneration) {
+        log.info("Skipping resync: a track was started after the worker came back");
+        return;
+      }
+      await this.syncCurrentTrack(false);
+    }));
+  }
+
+  async syncCurrentTrack(announce = true): Promise<boolean> {
+    if (!this.tracks.current || !this.inCall) return false;
+    try {
+      this.cancelPlaybackWait();
+      // The track restarts from the beginning: close the interrupted play (it isn't a finished
+      // listen) and start a new one. Before replaying, which clears the pause state.
+      this.emitTrackFinished("stopped");
+      await this.worker.stopPlayback(false);
+      const current = this.tracks.current;
+      const [generation, sourceRef] = await this.playTrackInWorker(current, false);
+      this.currentTrackStartedAt = now();
+      this.startPlayTracking(current);
+      this.watchPlayback(generation, sourceRef);
+      this.armAutoAdvance(current.duration, generation, sourceRef);
+      if (announce) this.say("synced_current_track_call", { title: current.title });
+      return true;
+    } catch (e) {
+      this.currentTrackStartedAt = null;
+      log.error(`Failed to sync current track after join/recovery: ${errText(e)}`);
+      if (announce) this.say("joined_call_but_could", { exc: e instanceof Error ? e.message : String(e) });
+      return false;
+    }
+  }
+
+  cancelPlaybackWait(): void {
+    // Also called from the watcher itself (play_ended -> advanceQueue): aborting it then
+    // changes nothing, it has no cancellable await left.
+    if (this.playbackTask && !this.playbackTask.done) this.playbackTask.cancel();
+    this.playbackTask = null;
+  }
+
+  /** A playlist/saved queue is still being loaded: the queue isn't really empty. */
+  backgroundLoadAlive(): boolean {
+    return this.backgroundTask !== null && !this.backgroundTask.done;
+  }
+
+  cancelBackgroundLoad(): void {
+    if (this.backgroundTask && !this.backgroundTask.done) {
+      this.backgroundTask.cancel();
+      log.info("Cancelled background queue loader");
+    }
+    this.backgroundTask = null;
+    this.pendingSources = null;
+    this.pendingInfo = new Map();
+    // The current track's file prefetch is left alone: play/load only add to the queue, and without
+    // the file a loop replay or a failed stream would need a new download.
+  }
+
+  startBackgroundLoad(name: string, sources: string[], o: { dedupeExisting: boolean; sourceLabel: string; info?: Map<string, Track> | undefined }): void {
+    this.backgroundTask = new Task((signal) => this.loadRemainingTracks(name, sources, o, signal), "background loader");
+  }
+
+  /** True if `track` was playing from a stream URL and can still fall back to a file. */
+  private isRetryableStreamFailure(track: Track | null): boolean {
+    return Boolean(this.config.STREAM_RETRY_TO_FILE_ON_FAIL && track && track.stream_url &&
+      track.active_source === track.stream_url && track.source_url && !track.stream_file_retry_done);
+  }
+
+  /** Drop the failed track and move on. Caller holds playbackLock. */
+  private async finishFailedPlayback(): Promise<void> {
+    this.currentTrackStartedAt = null;
+    this.emitTrackFinished("error");
+    if (this.tracks.queue.length) {
+      await this.advanceQueue({ forceNext: true, preStop: false });
+      return;
+    }
+    this.tracks.current = null;
+  }
+
+  /** A stream URL failed after ffmpeg had started (e.g. YouTube 403): play the file instead. The stream-first
+   *  path starts a background download of the same track, so wait for it first. Returns false if the track
+   *  still could not be played. */
+  private async recoverFailedStream(generation: number, track: Track, signal: AbortSignal): Promise<boolean> {
+    log.warn(`Stream playback failed, retrying from file: ${track.title}`);
+    this.say("stream_failed_retrying_from", {}, { priority: "critical" });
+
+    const prefetch = this.prefetchTask;
+    if (prefetch && !prefetch.done) {
+      if (!(await abortable(settledWithin(prefetch.promise, 120_000), signal))) {
+        log.warn("Stream prefetch still running after 120s, downloading again");
+      }
+    }
+
+    let ok = false;
+    const stale = await this.playbackLock.run(async () => {
+      if (generation !== this.playbackGeneration || this.tracks.current !== track) {
+        log.info("Ignoring stream fallback (track changed while waiting)");
+        return true;
+      }
+      try {
+        let isFile = false;
+        try { isFile = Boolean(track.file) && statSync(track.file as string).isFile(); } catch { /* gone */ }
+        if (isFile) {
+          const [g, sourceRef] = await this.playTrackInWorker(track, false);
+          this.currentTrackStartedAt = now();
+          this.watchPlayback(g, sourceRef);
+          this.armAutoAdvance(track.duration, g, sourceRef);
+          ok = true;
+        } else {
+          ok = await this.retryStreamTrackAsFile(track, signal);
+        }
+      } catch (e) {
+        if (e instanceof CancelledError) throw e;
+        log.exception("Stream fallback to file failed", e);
+        ok = false;
+      }
+      return false;
+    }, signal);
+    if (stale) return true;
+
+    if (ok) this.say("now_playing", { title: displayTitle(track) });
+    else this.say("stream_failed_file_fallback");
+    return ok;
+  }
+
+  private async waitForWorkerPlayback(generation: number, expectedSource: string | null, signal: AbortSignal): Promise<void> {
+    let event: WorkerEvent;
+    try {
+      event = await this.worker.waitForPlaybackTerminal(expectedSource, signal);
+    } catch (e) {
+      if (e instanceof CancelledError) throw e;
+      const message = e instanceof Error ? e.message : String(e);
+      log.error(`Call worker playback error: ${message}`);
+      // A failed stream that falls back to the file gets its own short message
+      // (stream_failed_retrying_from); the raw ffmpeg error with the URL is only logged.
+      if (!message.includes("InvalidState - failed to capture frame") && !this.isRetryableStreamFailure(this.tracks.current)) {
+        this.say("playback_worker_error", { exc: message });
+      }
+      const retry = await this.playbackLock.run(async () => {
+        if (generation !== this.playbackGeneration) {
+          log.info("Ignoring playback recovery (generation changed)");
+          return null;
+        }
+        const current = this.tracks.current;
+        const source = RoomPlayer.trackSourceRef(current);
+        if (expectedSource && source && source !== expectedSource) {
+          log.info("Ignoring playback recovery (track changed)");
+          return null;
+        }
+        this.cancelAutoAdvance();
+        if (current && this.isRetryableStreamFailure(current)) {
+          current.stream_file_retry_done = true;
+          return current;
+        }
+        await this.finishFailedPlayback();
+        return null;
+      }, signal);
+      if (!retry) return;
+      // Outside the lock: the stream prefetch needs it to store the file.
+      if (await this.recoverFailedStream(generation, retry, signal)) return;
+      await this.playbackLock.run(async () => {
+        if (generation === this.playbackGeneration && this.tracks.current === retry) await this.finishFailedPlayback();
+      }, signal);
+      return;
+    }
+
+    if (generation !== this.playbackGeneration) {
+      log.info("Ignoring stale worker terminal event (generation changed)");
+      return;
+    }
+    const eventSource = event["source"] || event["file"] || event["url"];
+    const source = RoomPlayer.trackSourceRef(this.tracks.current);
+    if (expectedSource && source && eventSource && eventSource !== expectedSource) {
+      log.info("Ignoring stale worker terminal event (track changed)");
+      return;
+    }
+    if (event.event !== "play_ended") return;
+
+    this.emitTrackFinished("finished");
+    await this.playbackLock.run(() => this.advanceQueue({ forceNext: !this.tracks.loopMode }), signal);
+  }
+
+  async downloadFirstAvailableSource(sources: string[]): Promise<[Downloaded | null, number, number]> {
+    let failures = 0;
+    for (const [index, url] of sources.entries()) {
+      const [ok, result] = await this.library.downloadAudio(url);
+      if (ok) return [result, index, failures];
+      failures++;
+    }
+    return [null, -1, failures];
+  }
+
+  addDownloaded(result: Downloaded): void {
+    this.tracks.addToQueue(result);
+  }
+
+  private async loadRemainingTracks(
+    name: string, sources: string[],
+    o: { dedupeExisting: boolean; sourceLabel: string; info?: Map<string, Track> | undefined },
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!sources.length) return;
+    let failures = 0;
+    const pending = [...sources];
+    this.pendingSources = pending;
+    this.pendingInfo = new Map(o.info ?? []);
+
+    while (pending.length) {
+      // Wait until the queue has no pre-downloaded tracks before fetching next.
+      // The next source stays in `pending` meanwhile, so `queue` still lists it.
+      while (this.tracks.queue.length >= 1) await sleep(LOADER_POLL_MS, signal);
+      if (!pending.length) break;
+      const url = pending.shift() as string;
+      if (o.dedupeExisting && this.tracks.hasSource(url)) continue;
+
+      const [ok, result] = await this.library.downloadAudio(url, signal);
+      if (!ok) {
+        failures++;
+        continue;
+      }
+      await this.playbackLock.run(async () => {
+        if (o.dedupeExisting && this.tracks.hasSource(result.source_url)) return;
+        this.addDownloaded(result);
+        if (this.tracks.current === null) {
+          log.info("Background loader: playback was idle, starting the newly loaded track");
+          await this.advanceQueue({ forceNext: true });
+        }
+      }, signal);
+    }
+
+    if (this.pendingSources === pending) {
+      this.pendingSources = null;
+      this.pendingInfo = new Map();
+    }
+    if (failures) this.say("failed_load_from", { failures, source_label: o.sourceLabel, collection_name: name });
+  }
+
+  // ── leaving an empty call ─────────────────────────────────────────────────
+
+  cancelAloneTimer(): void {
+    const task = this.aloneTask;
+    this.aloneTask = null;
+    task?.cancel();
+  }
+
+  /** The worker's count of other users in the call changed. */
+  private onParticipants(count: number): void {
+    this.callOthers = count;
+    if (count > 0 || !this.config.LEAVE_WHEN_ALONE) {
+      this.cancelAloneTimer();
+      return;
+    }
+    if (this.aloneTask === null || this.aloneTask.done) {
+      log.info(`Nobody else in the call in ${this.roomId}, leaving in ${Math.round(this.config.LEAVE_WHEN_ALONE_SECONDS)}s unless someone joins`);
+      this.aloneTask = new Task((signal) => this.leaveWhenAlone(signal), "leave when alone");
+    }
+  }
+
+  private async leaveWhenAlone(signal: AbortSignal): Promise<void> {
+    await sleep(this.config.LEAVE_WHEN_ALONE_SECONDS * 1000, signal);
+    this.aloneTask = null;
+    if (this.callOthers === 0 && this.inCall) await this.bot.leaveEmptyCall(this);
+  }
+
+  private onWorkerEvent(event: WorkerEvent): void {
+    const name = event.event;
+    switch (name) {
+      case "participants": {
+        const count = event["count"];
+        log.info(`Call participants in ${this.roomId}: ${String(count)} ${JSON.stringify(event["users"])}`);
+        if (typeof count === "number" && Number.isInteger(count)) this.onParticipants(count);
+        return;
+      }
+      case "worker_exited":
+        // The call is gone until the rejoin, which reports participants again.
+        this.cancelAloneTimer();
+        this.callOthers = null;
+        return;
+      case "compatibility_notice": {
+        const message = event["message"];
+        if (typeof message === "string" && message) this.say("worker_notice", { message });
+        return;
+      }
+      case "e2ee_unavailable":
+        log.warn(`Call audio E2EE unavailable, playing unencrypted: ${String(event["reason"])}`);
+        this.say("e2ee_unavailable");
+        return;
+      case "worker_restart_attempt":
+        this.restartFailedNotified = false;
+        this.say("call_worker_disconnected_reconnecting", { attempt: event["attempt"], backoff: event["backoff"] }, { priority: "critical" });
+        return;
+      case "worker_restarted":
+        this.restartFailedNotified = false;
+        this.say("call_worker_reconnected", {}, { priority: "critical" });
+        this.scheduleResync();
+        return;
+      case "worker_restart_failed":
+        if (!this.restartFailedNotified) {
+          this.restartFailedNotified = true;
+          this.say("call_worker_could_not", { prefix: this.bot.prefix }, { priority: "critical" });
+        }
+        return;
+      case "worker_heartbeat_timeout":
+        log.warn(`Call worker heartbeat timeout detected (${this.roomId})`);
+        return;
+      case "worker_stop_timeout":
+        log.warn(`Call worker stop timeout (${String(event["count"])}/${String(event["threshold"])})`);
+        return;
+      case "worker_recovering":
+        this.say("playback_backend_stalled_recovering", {}, { priority: "critical" });
+        return;
+      case "worker_recovered":
+        this.say("call_worker_recovered", {}, { priority: "critical" });
+        this.scheduleResync();
+        return;
+    }
+  }
+
+  private async autoAdvanceTimer(duration: number, generation: number, expectedSource: string | null, signal: AbortSignal): Promise<void> {
+    const total = duration + this.library.autoAdvanceBuffer;
+    log.info(`Auto-advance timer set for ${total.toFixed(2)}s (track: ${duration.toFixed(2)}s + buffer: ${this.library.autoAdvanceBuffer.toFixed(2)}s)`);
+    await sleep(total * 1000, signal);
+    // Under the lock, like every other track change: otherwise a skip running
+    // at the same moment starts a track and this starts another on top of it.
+    await this.playbackLock.run(async () => {
+      if (generation !== this.playbackGeneration) {
+        log.info("Skipping stale auto-advance timer (generation changed)");
+        return;
+      }
+      const source = RoomPlayer.trackSourceRef(this.tracks.current);
+      if (expectedSource && source && source !== expectedSource) {
+        log.info("Skipping stale auto-advance timer (track changed)");
+        return;
+      }
+      await this.advanceQueue({ fromTimer: true });
+    }, signal);
+  }
+
+  /** Advance watchdog step: force the next track if the current one overran. */
+  async checkOverrun(): Promise<void> {
+    if (this.tracks.loopMode || !this.tracks.current || !this.tracks.queue.length) return;
+    if (this.currentTrackStartedAt === null || this.pausedAt !== null) return;
+    const duration = this.tracks.current.duration;
+    if (duration == null) return;
+    const elapsed = now() - this.currentTrackStartedAt;
+    const threshold = duration + this.library.autoAdvanceBuffer + 6.0;
+    if (elapsed < threshold || !this.inCall) return;
+    const generation = this.playbackGeneration;
+    await this.playbackLock.run(async () => {
+      // A skip or the timer may have started another track while we waited for the lock.
+      if (generation !== this.playbackGeneration) return;
+      if (!(this.tracks.current && this.tracks.queue.length)) return;
+      log.warn(`Advance watchdog forcing next track after ${elapsed.toFixed(2)}s (threshold ${threshold.toFixed(2)}s, ${this.roomId})`);
+      await this.advanceQueue({ forceNext: true });
+    });
+  }
+
+  /** Start the next track (or replay the current one in loop mode). Caller holds playbackLock. */
+  async advanceQueue(o: { fromTimer?: boolean; forceNext?: boolean; preStop?: boolean } = {}): Promise<void> {
+    this.emitTrackFinished("finished");
+
+    const previous = this.tracks.current;
+    if (o.fromTimer) this.autoAdvanceTask = null;
+    else this.cancelAutoAdvance();
+    this.cancelPlaybackWait();
+
+    const next = o.forceNext ? this.tracks.getNext() : this.tracks.getCurrentOrNext();
+    if (previous && previous !== next) this.library.maybeDeleteTrackFile(previous, "after_playback");
+
+    if (!next) {
+      this.currentTrackStartedAt = null;
+      // The background loader is still fetching the next track; it starts playback itself
+      this.say(this.backgroundLoadAlive() ? "loading_next_track" : "queue_empty");
+      return;
+    }
+
+    const loopIndicator = this.tracks.loopMode ? " 🔁" : "";
+
+    if (!this.inCall) {
+      log.info("Playback paused: not joined in room call");
+      this.currentTrackStartedAt = null;
+      this.say("playback_paused_because_bot", { prefix: this.bot.prefix });
+      return;
+    }
+
+    let generation: number, source: string | null;
+    try {
+      [generation, source] = await this.playTrackInWorker(next, o.preStop ?? true);
+      this.currentTrackStartedAt = now();
+      this.bot.pushPlayHistory(this.roomId, next);
+      this.say("now_playing_loop", { title: displayTitle(next), loop_indicator: loopIndicator });
+      this.startPlayTracking(next);
+      this.watchPlayback(generation, source);
+    } catch (e) {
+      log.error(`Failed to send track to call worker: ${errText(e)}`);
+      if (this.config.STREAM_RETRY_TO_FILE_ON_FAIL && !next.file && next.stream_url) {
+        this.say("stream_failed_retrying_from", {}, { priority: "critical" });
+        if (await this.retryStreamTrackAsFile(next)) {
+          this.say("now_playing", { title: displayTitle(next) });
+          return;
+        }
+      }
+      this.currentTrackStartedAt = null;
+      this.say("failed_play_call", { exc: e instanceof Error ? e.message : String(e) });
+      return;
+    }
+    this.armAutoAdvance(next.duration, generation, source);
+  }
+
+  /** Skip the current track. Caller holds playbackLock. */
+  async skip(): Promise<void> {
+    this.emitTrackFinished("skipped");
+    this.cancelPlaybackWait();
+    await this.worker.stopPlayback(false);
+    await this.advanceQueue({ forceNext: true, preStop: false });
+  }
+}
+
