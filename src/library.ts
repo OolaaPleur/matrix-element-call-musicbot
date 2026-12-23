@@ -30,6 +30,14 @@ const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const COVER_NAMES = ["cover", "folder", "front", "album"];
 const COVER_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"];
 
+/** Where files uploaded through the web page are in the index: a second folder beside the music folder. It
+ *  is shown under a translated name. */
+export const UPLOADS = "@uploads";
+const UPLOADS_PATH = /^@uploads(?=\/|$)/;
+export const folderLabel = (path: string, uploads: string): string => path.replace(UPLOADS_PATH, uploads);
+
+export const isAudioName = (name: string): boolean => AUDIO_EXTENSIONS.has(extname(name).toLowerCase());
+
 export const LOCAL = "local:";
 export const isLocal = (url: string | null | undefined): boolean => Boolean(url?.startsWith(LOCAL));
 
@@ -136,7 +144,11 @@ export class MusicLibrary {
 
   private readonly enabled: boolean;
 
-  constructor(dir: string, indexFile: string, forbidden: string[] = [], enabled = true) {
+  /** the uploads folder; it lies in the bot's data, which the music folder may not */
+  readonly uploadsDir: string | null;
+
+  constructor(dir: string, indexFile: string, forbidden: string[] = [], enabled = true, uploadsDir: string | null = null) {
+    this.uploadsDir = uploadsDir;
     this.enabled = enabled;
     this.dir = dir;
     this.indexFile = indexFile;
@@ -215,11 +227,22 @@ export class MusicLibrary {
     return root;
   }
 
-  private async walk(root: string): Promise<Found[]> {
+  private async uploadsRoot(): Promise<string | null> {
+    return this.uploadsDir === null ? null : realpath(this.uploadsDir).catch(() => null);
+  }
+
+  /** The folder an index path is in, and the path inside it. */
+  private async locate(path: string): Promise<{ root: string; inside: string } | null> {
+    const uploaded = UPLOADS_PATH.test(path);
+    const root = await (uploaded ? this.uploadsRoot() : this.root());
+    return root === null ? null : { root, inside: uploaded ? path.replace(/^@uploads\/?/, "") : path };
+  }
+
+  private async walk(root: string, prefix = ""): Promise<Found[]> {
     const found: Found[] = [];
     const seen = new Set<string>();
     // Linked folders after the real ones, so that a link doesn't take a folder's place.
-    const folders: [string, string][] = [["", root]];
+    const folders: [string, string][] = [[prefix, root]];
     const links: [string, string][] = [];
     while (folders.length || links.length) {
       const [path, real] = (folders.pop() ?? links.shift())!;
@@ -234,7 +257,8 @@ export class MusicLibrary {
         continue;
       }
       for (const entry of entries) {
-        if (entry.name.startsWith(".")) continue;
+        // (the name of the uploads folder is taken)
+        if (entry.name.startsWith(".") || (!path && entry.name === UPLOADS)) continue;
         const name = path ? `${path}/${entry.name}` : entry.name;
         let file = join(real, entry.name);
         try {
@@ -266,6 +290,8 @@ export class MusicLibrary {
   private async scan(): Promise<void> {
     const root = await this.root();
     const found = root === null ? [] : await this.walk(root);
+    const uploads = await this.uploadsRoot();
+    if (uploads !== null) found.push(...await this.walk(uploads, UPLOADS));
     const known = new Map(this.tracks);
     const next = new Map<string, LibraryTrack>();
     const broken = new Map<string, string>();
@@ -318,6 +344,35 @@ export class MusicLibrary {
     } else this.saidEmpty = false;
   }
 
+  // ── uploads ───────────────────────────────────────────────────────────────
+
+  /** Is this file audio the bot can play? What ffprobe says about it, or null. */
+  async inspect(file: string): Promise<Omit<LibraryTrack, "path" | "size" | "mtime"> | null> {
+    try {
+      const track = trackFromProbe(await this.probe(file), file);
+      if (!track) return null;
+      const { path: _path, ...rest } = track;
+      return rest;
+    } catch (e) {
+      if (e instanceof Unusable) return null;
+      throw e;
+    }
+  }
+
+  /** A file just put into the uploads folder is there at once, without waiting for a scan. */
+  async addUpload(name: string, info: Omit<LibraryTrack, "path" | "size" | "mtime">): Promise<string> {
+    await this.scanning;
+    const path = `${UPLOADS}/${name}`;
+    const file = await this.file(path);
+    if (!file) throw new Error("the uploaded file is gone");
+    const { size, mtimeMs } = await stat(file);
+    // Without tags the title is the file's name, not what it was called while it came in.
+    this.tracks.set(path, { ...info, title: info.title, path, size, mtime: mtimeMs });
+    this.changed();
+    this.save();
+    return path;
+  }
+
   // ── looking things up ─────────────────────────────────────────────────────
 
   private sorted(): LibraryTrack[] {
@@ -326,7 +381,7 @@ export class MusicLibrary {
 
   private haystack(t: LibraryTrack): string {
     let text = this.folded.get(t);
-    if (text === undefined) this.folded.set(t, (text = fold([t.artist, t.title, t.album, t.path].join("\n"))));
+    if (text === undefined) this.folded.set(t, (text = fold([t.artist, t.title, t.album, folderLabel(t.path, "uploads загруженное")].join("\n"))));
     return text;
   }
 
@@ -343,7 +398,8 @@ export class MusicLibrary {
     const words = fold(query).split(/\s+/).filter(Boolean);
     if (!words.length) return [];
     return this.folderPaths().filter((path) => {
-      const whole = fold(path), name = fold(basename(path));
+      const shown = folderLabel(path, "uploads загруженное");
+      const whole = fold(shown), name = fold(basename(shown));
       return words.every((w) => whole.includes(w)) && words.some((w) => name.includes(w));
     }).sort((a, b) => a.split("/").length - b.split("/").length || natural(a, b));
   }
@@ -390,10 +446,11 @@ export class MusicLibrary {
 
   /** The real file of an index entry, if it is still there and still inside the folder. */
   private async file(path: string): Promise<string | null> {
-    const root = await this.root();
-    if (root === null) return null;
+    const where = await this.locate(path);
+    if (where === null) return null;
+    const { root, inside } = where;
     try {
-      const file = await realpath(join(root, path));
+      const file = await realpath(join(root, inside));
       if (!isInside(file, root) || !(await stat(file)).isFile()) return null;
       await access(file, constants.R_OK);
       return file;
@@ -403,9 +460,9 @@ export class MusicLibrary {
   }
 
   private async folderImage(path: string): Promise<string | null> {
-    const folder = parent(path);
-    const root = await this.root();
-    if (root === null) return null;
+    const where = await this.locate(path);
+    if (where === null) return null;
+    const { root } = where, folder = parent(where.inside);
     try {
       const names = await readdir(join(root, folder));
       for (const wanted of COVER_NAMES) {

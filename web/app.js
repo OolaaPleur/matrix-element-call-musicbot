@@ -58,6 +58,7 @@ const ICONS = {
   more: ["M5 12h.01M12 12h.01M19 12h.01"],
   back: ["M15 5l-7 7 7 7"],
   down: ["M5 9l7 7 7-7"],
+  close: ["M6 6l12 12M18 6L6 18"],
   handle: ["M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"],
   note: ["M9 18V6l10-2v12M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM19 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"],
   radio: ["M4 10h16v10H4zM7 10l10-6M8 15a1.5 1.5 0 1 0 0-.1M14 13.5h3M14 16.5h3"],
@@ -628,11 +629,62 @@ async function openFolder(path, again = 0) {
   // The folder is gone meanwhile: back to the top.
   if (empty && !query && path && !data.scanning) return openFolder("");
   $("folder-back").hidden = !path || Boolean(query);
-  $("folder-name").textContent = query ? "" : path ? path.split("/").at(-1) : t("music_tab");
+  $("folder-name").textContent = query ? "" : path ? data.name : t("music_tab");
   $("play-all").hidden = $("shuffle-all").hidden = empty || Boolean(query);
   note("music-note", data.scanning ? t("scanning") : empty ? t(query ? "results_empty" : "library_empty") : "");
   $("music-list").replaceChildren(...data.folders.map(folderRow), ...data.tracks.map(localRow));
   if (data.scanning && again < 20) setTimeout(() => mine === listings && tab === "music" && openFolder(path, again + 1), 3000);
+}
+
+// ── uploads ──────────────────────────────────────────────────────────────────
+
+const toUpload = [];
+let uploading = 0;
+
+function upload(files) {
+  if (!state?.uploads) return;
+  if (tab !== "music") show("music");
+  for (const file of files) {
+    const bar = el("progress", { max: "1", value: "0" });
+    const name = el("span", { class: "clip", text: t("uploading", { name: file.name }) });
+    const row = el("p", { class: "upload" }, name, bar);
+    $("uploads").append(row);
+    const fail = (text) => {
+      row.className = "upload failed";
+      name.textContent = `${file.name}: ${text}`;
+      bar.remove();
+      row.append(iconButton("close", t("close"), () => row.remove()));
+    };
+    if (file.size > state.uploadMaxMb * 1024 * 1024) fail(t("too_large", { size: state.uploadMaxMb }));
+    else toUpload.push({ file, row, bar, fail });
+  }
+  uploadNext();
+}
+
+/** Two at a time, as many as the bot takes. */
+function uploadNext() {
+  if (uploading >= 2 || !toUpload.length || dead) return;
+  uploading++;
+  const { file, row, bar, fail } = toUpload.shift();
+  // fetch can't tell how far an upload is.
+  const request = new XMLHttpRequest();
+  request.open("POST", `api/upload?name=${encodeURIComponent(file.name)}`);
+  request.setRequestHeader("Authorization", `Bearer ${token}`);
+  request.upload.addEventListener("progress", (e) => e.lengthComputable && (bar.value = e.loaded / e.total));
+  request.addEventListener("loadend", () => {
+    uploading--;
+    let answer = {};
+    try { answer = JSON.parse(request.responseText); } catch { /* cut off */ }
+    if (request.status === 401) expire();
+    if (request.status === 200) {
+      row.remove();
+      toast(answer.message);
+      if (tab === "music") openFolder(folder);
+    } else fail(answer.error ?? t("lost"));
+    uploadNext();
+  });
+  request.send(file);
+  uploadNext();
 }
 
 // ── saved queues ─────────────────────────────────────────────────────────────
@@ -804,6 +856,26 @@ function wire() {
   $("filter-input").addEventListener("input", () => {
     clearTimeout(filterTimer);
     filterTimer = setTimeout(() => openFolder(folder), 250);
+  });
+  $("upload-button").addEventListener("click", () => $("upload-input").click());
+  $("upload-input").addEventListener("change", () => {
+    upload([...$("upload-input").files]);
+    $("upload-input").value = "";
+  });
+  const files = (event) => state?.uploads && !dead && event.dataTransfer?.types.includes("Files");
+  addEventListener("dragover", (event) => {
+    if (!files(event)) return;
+    event.preventDefault();
+    $("drop").hidden = false;
+  });
+  addEventListener("dragleave", (event) => {
+    if (!event.relatedTarget) $("drop").hidden = true;
+  });
+  addEventListener("drop", (event) => {
+    $("drop").hidden = true;
+    if (!files(event)) return;
+    event.preventDefault();
+    upload([...event.dataTransfer.files]);
   });
   $("save-form").addEventListener("submit", (event) => {
     event.preventDefault();

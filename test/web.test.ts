@@ -1,12 +1,13 @@
 // The web player's server: who gets in, what the link's room can do, and what goes over the wire.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { sleep } from "../src/aio.ts";
 import { setupLogging } from "../src/log.ts";
-import { tunables } from "../src/web.ts";
+import { tunables, uploadName } from "../src/web.ts";
 import { tmp } from "./helpers/fakes.ts";
 import { rig, type Rig } from "./helpers/rig.ts";
 
@@ -378,7 +379,99 @@ describe("the page's actions", () => {
     for (const path of ["../../../etc/passwd", "/etc/passwd", "Band/../..", ""]) {
       assert.equal((await post(r, token, { action: "local", kind: "track", path })).status, 409, path);
     }
-    assert.deepEqual(await (await get(r, token, "/api/library?folder=../..")).json(), { folders: [], tracks: [], scanning: false });
+    assert.deepEqual(await (await get(r, token, "/api/library?folder=../..")).json(), { name: "", folders: [], tracks: [], scanning: false });
+  });
+});
+
+describe("uploads", () => {
+  const WITH = (extra = "") => `enabled = true\nport = 0\npublic_url = "${PUBLIC}"\nuploads = true\nupload_max_mb = 1\n${extra}`;
+  const send = async (r: Rig, token: string, name: string, data: Buffer): Promise<{ status: number; body: any }> => {
+    const res = await fetch(url(r, `/api/upload?name=${encodeURIComponent(name)}`), { method: "POST", headers: auth(token), body: new Uint8Array(data) });
+    return { status: res.status, body: await res.json() };
+  };
+  const sound = (): Buffer => {
+    const dir = tmp("mb-web");
+    dirs.push(dir);
+    wav(join(dir, "x.wav"));
+    return readFileSync(join(dir, "x.wav"));
+  };
+  const stored = (r: Rig): string[] => (existsSync(join(r.dir, "data", "uploads")) ? readdirSync(join(r.dir, "data", "uploads")).sort() : []);
+
+  it("off by default", async () => {
+    const r = await make();
+    const token = await linked(r);
+    assert.equal((await send(r, token, "a.wav", sound())).status, 404);
+    assert.equal((await state(r, token)).uploads, false);
+  });
+
+  it("names are cleaned, nothing is overwritten, and the file is in the library at once", async () => {
+    assert.equal(uploadName("../../etc/x.mp3"), "x.mp3");
+    assert.equal(uploadName("C:\\music\\..\\.hidden.mp3"), "hidden.mp3");
+    assert.equal(uploadName("a\u0000b\n\u202ec.flac"), "a b c.flac");
+    assert.equal(uploadName(`${"я".repeat(300)}.mp3`)!.length, 120);
+    assert.ok(Buffer.byteLength(uploadName(`${"𝄞".repeat(200)}.mp3`)!) <= 240);
+    for (const bad of ["", "..", ".mp3", "x.sh", "x.m3u", "dir/", "a.mp3/.."]) assert.equal(uploadName(bad), null, bad);
+
+    const r = await make({ web: WITH() });
+    const token = await linked(r);
+    for (const name of ["../../01 My Song.wav", "01 My Song.wav"]) assert.equal((await send(r, token, name, sound())).status, 200);
+    assert.deepEqual(stored(r), ["01 My Song (2).wav", "01 My Song.wav"]);
+    assert.equal(statSync(join(r.dir, "data", "uploads", "01 My Song.wav")).mode & 0o777, 0o600);
+    const top = await (await get(r, token, "/api/library")).json() as any;
+    assert.deepEqual(top.folders.map((f: any) => [f.path, f.name, f.count]), [["@uploads", "Uploads", 2]]);
+    const inside = await (await get(r, token, "/api/library?folder=%40uploads")).json() as any;
+    assert.deepEqual([inside.name, inside.tracks.map((t: any) => t.title).sort()], ["Uploads", ["My Song", "My Song (2)"]]);
+    await act(r, token, { action: "local", kind: "track", path: "@uploads/01 My Song.wav" });
+    assert.equal((await state(r, token)).queue[0].title, "My Song");
+    await r.cmd(A, "files");
+    assert.match(r.last(A), /📁 Uploads \(2\)/);
+    await r.cmd(A, "files uploads");
+    assert.match(r.last(A), /📂 Uploads/);
+    await r.cmd(A, "lang ru");
+    await r.cmd(A, "files");
+    assert.match(r.last(A), /📁 Загруженное \(2\)/);
+  });
+
+  it("what is refused leaves nothing behind: not audio, too large, over the total, cut off", async () => {
+    const r = await make({ web: WITH("upload_total_mb = 1") });
+    const token = await linked(r);
+    assert.equal((await send(r, token, "notes.mp3", Buffer.from("#EXTM3U\nfile:///etc/passwd\n"))).status, 415);
+    assert.equal((await send(r, token, "run.sh", sound())).status, 415);
+    assert.equal((await send(r, token, "empty.wav", Buffer.alloc(0))).status, 400);
+    assert.equal((await send(r, token, "big.wav", Buffer.alloc(1024 * 1024 + 1))).status, 413);
+    assert.deepEqual(stored(r), []);
+    // the total counts what is there already
+    mkdirSync(join(r.dir, "data", "uploads"), { recursive: true });
+    writeFileSync(join(r.dir, "data", "uploads", "old.wav"), Buffer.alloc(1024 * 1024 - 100));
+    assert.equal((await send(r, token, "a.wav", sound())).status, 507);
+    assert.deepEqual(stored(r), ["old.wav"]);
+    rmSync(join(r.dir, "data", "uploads", "old.wav"));
+
+    const half = request({ host: "127.0.0.1", port: r.bot.web.port, path: "/api/upload?name=half.wav", method: "POST", headers: { ...auth(token), "Content-Length": "5000" } });
+    half.on("error", () => {});
+    half.write(Buffer.alloc(1000));
+    await sleep(200);
+    assert.equal(stored(r).length, 1, "it is coming in");
+    half.destroy();
+    await sleep(200);
+    assert.deepEqual(stored(r), []);
+  });
+
+  it("two at once per link", async () => {
+    const r = await make({ web: WITH() });
+    const token = await linked(r);
+    const open = [1, 2].map(() => {
+      const q = request({ host: "127.0.0.1", port: r.bot.web.port, path: "/api/upload?name=slow.wav", method: "POST", headers: { ...auth(token), "Content-Length": "5000" } });
+      q.on("error", () => {});
+      q.write(Buffer.alloc(10));
+      return q;
+    });
+    await sleep(200);
+    assert.equal((await send(r, token, "third.wav", sound())).status, 429);
+    for (const q of open) q.destroy();
+    await sleep(200);
+    assert.equal((await send(r, token, "third.wav", sound())).status, 200);
+    assert.deepEqual(stored(r), ["third.wav"]);
   });
 });
 

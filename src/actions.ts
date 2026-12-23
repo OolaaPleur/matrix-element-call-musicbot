@@ -5,7 +5,7 @@
 import { basename } from "node:path";
 import { AudioQueue, type Downloaded, type SearchResult } from "./audio_queue.ts";
 import type { IntegratedBot, Priority } from "./bot.ts";
-import { LOCAL, cleanText, isLocal, type Hit } from "./library.ts";
+import { LOCAL, cleanText, folderLabel, isLocal, type Hit } from "./library.ts";
 import { makeLogger } from "./log.ts";
 import { isDict } from "./pycompat.ts";
 import { now, waitingTrack, type RoomPlayer } from "./room_player.ts";
@@ -222,7 +222,8 @@ export class Actions {
     if (refused) return refused;
     const result = await player.playRequestLock.run(async (): Promise<ActionResult<Played>> => {
       // The top of the music folder has no name of its own.
-      const name = cleanText(hit.path.slice(hit.path.lastIndexOf("/") + 1)) || basename(bot.config.MUSIC_DIR);
+      const shown = folderLabel(hit.path, bot.t(callRoom, "uploads_folder"));
+      const name = cleanText(shown.slice(shown.lastIndexOf("/") + 1)) || basename(bot.config.MUSIC_DIR);
       const all = hit.kind === "folder" ? bot.music.folderTracks(hit.path).map((t) => t.path) : [hit.path];
       const fresh = all.filter((p) => !player.tracks.hasSource(LOCAL + p));
       if (hit.kind === "folder" && all.length && !fresh.length) return fail("all_tracks_from_are", { playlist_name: name });

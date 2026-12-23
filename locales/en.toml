@@ -271,6 +271,12 @@ web_ui_listeners = { one = "{count} listener", other = "{count} listeners" }
 web_ui_tracks = { one = "{count} track", other = "{count} tracks" }
 web_ui_upload = "Upload"
 web_ui_upload_drop = "Drop audio files to upload them"
+uploads_folder = "Uploads"
+web_uploaded = "Uploaded {name}"
+web_err_not_audio = "That is not an audio file the bot can play."
+web_err_upload_total = "There is no room left for uploads."
+web_ui_uploading = "Uploading {name}"
+web_ui_too_large = "too large (at most {size} MB)"
 help = """
 🎵 Commands  (prefix: {prefix})
 

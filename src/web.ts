@@ -2,15 +2,16 @@
 // Off by default. A request acts on one call room only, the one its token was made for (web_auth.ts);
 // what it does goes through actions.ts like the chat commands.
 import { createHmac, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { createWriteStream, readFileSync, readdirSync, rmSync } from "node:fs";
+import { link, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { isIP } from "node:net";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import type { Failure, Played } from "./actions.ts";
 import type { IntegratedBot } from "./bot.ts";
 import { ROOT } from "./config.ts";
 import { fetchCover, type CoverSize } from "./cover.ts";
-import { LOCAL, cleanText, isLocal, type LibraryTrack } from "./library.ts";
+import { LOCAL, cleanText, folderLabel, isAudioName, isLocal, titleFromName, type LibraryTrack } from "./library.ts";
 import { errText, makeLogger } from "./log.ts";
 import { isPublicAddress } from "./netguard.ts";
 import { isDict } from "./pycompat.ts";
@@ -41,6 +42,25 @@ const COVER_CACHE_BYTES = 32 * 1024 * 1024;
 const COVER_SOURCES = 4000;
 const COVER_FETCHES = 4;
 const COVER_TIMEOUT_MS = 10_000;
+
+const MB = 1024 * 1024;
+const UPLOADS_PER_LINK = 2;
+const NAME_CHARS = 120;
+/** what the file systems take, with room for " (2)" */
+const NAME_BYTES = 240;
+const INCOMING = ".incoming-";
+
+/** A file name from a visitor as a safe one: no path, no control characters, no leading dot; null if it
+ *  is not the name of an audio file. */
+export function uploadName(given: string): string | null {
+  let name = cleanText(given.split(/[/\\]/).at(-1)!.normalize("NFC")).replace(/^[.\s]+/, "");
+  const ext = extname(name);
+  if (!isAudioName(name) || name.length <= ext.length) return null;
+  const stem = [...name.slice(0, -ext.length)];
+  while (stem.length && (stem.length + ext.length > NAME_CHARS || Buffer.byteLength(stem.join("") + ext) > NAME_BYTES)) stem.pop();
+  name = stem.join("").trimEnd() + ext;
+  return name.length > ext.length ? name : null;
+}
 
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; " +
   "base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -120,6 +140,9 @@ export class WebPlayer {
   private coverRunning = 0;
   private readonly coverQueue: (() => void)[] = [];
   private readonly files = new Map<string, { data: Buffer; type: string }>();
+  /** bytes of the uploads that are coming in, and how many per link */
+  private incoming = 0;
+  private readonly uploading = new Map<string, number>();
 
   constructor(bot: IntegratedBot) {
     this.bot = bot;
@@ -171,6 +194,11 @@ export class WebPlayer {
     if (!listening) return;
     server.on("error", (e) => log.warn(`Web player: ${errText(e)}`));
     this.server = server;
+    // Left by a run that ended in the middle of an upload.
+    const uploads = this.bot.music.uploadsDir!;
+    try {
+      for (const name of readdirSync(uploads)) if (name.startsWith(INCOMING)) rmSync(join(uploads, name), { force: true });
+    } catch { /* no uploads yet */ }
     this.links.load();
     this.takeOverLinks();
     this.timer = setInterval(() => this.tick(), tunables.tickMs);
@@ -358,6 +386,10 @@ export class WebPlayer {
     };
   }
 
+  private label(roomId: string, path: string): string {
+    return folderLabel(path, this.bot.t(roomId, "uploads_folder"));
+  }
+
   private localView(roomId: string, t: LibraryTrack) {
     return {
       path: t.path, title: t.title, artist: t.artist, album: t.album, duration: t.duration,
@@ -391,9 +423,14 @@ export class WebPlayer {
       loop: player?.tracks.loopQueue ? "queue" : player?.tracks.loopMode ? "track" : "off",
       queue: queue.map((t) => this.view(roomId, t)),
       history: (bot.played.get(roomId) ?? []).slice(-HISTORY_SHOWN).reverse().map((t) => this.view(roomId, t)),
-      uploads: false,
+      uploads: this.uploadsOn,
+      uploadMaxMb: this.config.uploadMaxMb,
       library: bot.config.LIBRARY_ENABLED,
     };
+  }
+
+  private get uploadsOn(): boolean {
+    return this.config.uploads && this.bot.config.LIBRARY_ENABLED;
   }
 
   private async refreshRoomName(roomId: string): Promise<void> {
@@ -469,6 +506,9 @@ export class WebPlayer {
       if (reading && path === "/api/library/search") return await this.json(res, 200, await this.findLocal(who.roomId, url.searchParams.get("q") ?? ""));
       if (reading && path === "/api/queues") return this.json(res, 200, this.queues(who.roomId));
       if (req.method === "POST" && path === "/api/action") return this.json(res, 200, await this.limited(who, async () => this.action(who!.roomId, await this.body(req))));
+      if (req.method === "POST" && path === "/api/upload" && this.uploadsOn) {
+        return this.json(res, 200, await this.upload(req, who, url.searchParams.get("name") ?? ""));
+      }
       if (req.method === "POST" && path === "/api/search") return this.json(res, 200, await this.limited(who, async () => this.search(who!.roomId, await this.body(req))));
       throw new Refused(404, "web_err_unknown");
     } catch (e) {
@@ -720,7 +760,8 @@ export class WebPlayer {
     const complete = await this.bot.music.refresh();
     const { folders, tracks } = this.bot.music.list(folder);
     return {
-      folders: folders.map((f) => ({ path: f.path, name: cleanText(f.path.slice(folder ? folder.length + 1 : 0)), count: f.count })),
+      name: folders.length || tracks.length ? cleanText(this.label(roomId, folder).split("/").at(-1)!) : "",
+      folders: folders.map((f) => ({ path: f.path, name: cleanText(this.label(roomId, f.path).split("/").at(-1)!), count: f.count })),
       tracks: tracks.map((t) => this.localView(roomId, t)),
       scanning: !complete,
     };
@@ -731,7 +772,8 @@ export class WebPlayer {
     const complete = await this.bot.music.refresh();
     const hits = this.bot.music.search(query.slice(0, 200), LIBRARY_HITS);
     return {
-      folders: hits.filter((h) => h.kind === "folder").map((h) => ({ path: h.path, name: cleanText(h.path), count: this.bot.music.folderTracks(h.path).length })),
+      folders: hits.filter((h) => h.kind === "folder")
+        .map((h) => ({ path: h.path, name: cleanText(this.label(roomId, h.path)), count: this.bot.music.folderTracks(h.path).length })),
       tracks: hits.filter((h) => h.kind === "track").map((h) => this.localView(roomId, this.bot.music.get(h.path)!)),
       scanning: !complete,
     };
@@ -756,6 +798,91 @@ export class WebPlayer {
       isDict(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)])) : v;
     return Object.fromEntries([...catalogs].map(([lang, catalog]) =>
       [lang, Object.fromEntries(keys.map((k) => [k.slice("web_ui_".length), fill(catalog[k] ?? english[k])]))]));
+  }
+
+  // ── uploads ───────────────────────────────────────────────────────────────
+
+  private async uploadedBytes(dir: string): Promise<number> {
+    let total = 0;
+    for (const name of await readdir(dir)) {
+      if (name.startsWith(INCOMING)) continue;
+      const info = await stat(join(dir, name)).catch(() => null);
+      if (info?.isFile()) total += info.size;
+    }
+    return total;
+  }
+
+  /** One file as the request's body. It is written under a hidden name, checked, and only then gets its
+   *  own; whatever goes wrong, nothing stays. */
+  private async upload(req: IncomingMessage, who: Who, given: string): Promise<{ ok: true; message: string }> {
+    const name = uploadName(given);
+    if (name === null) throw new Refused(415, "web_err_not_audio");
+    const max = this.config.uploadMaxMb * MB, total = this.config.uploadTotalMb * MB;
+    const announced = Number(req.headers["content-length"] ?? 0);
+    if (announced > max) throw new Refused(413, "web_err_too_large");
+    const running = this.uploading.get(who.hash) ?? 0;
+    if (running >= UPLOADS_PER_LINK) throw new Refused(429, "web_err_busy");
+    this.uploading.set(who.hash, running + 1);
+    const dir = this.bot.music.uploadsDir!;
+    const temp = join(dir, `${INCOMING}${randomBytes(12).toString("hex")}${extname(name)}`);
+    let size = 0;
+    try {
+      await mkdir(dir, { recursive: true, mode: 0o700 });
+      const stored = await this.uploadedBytes(dir);
+      // Reads to the end also when it is too much, so that the answer arrives; nothing more is written.
+      let full: Refused | null = null;
+      const out = createWriteStream(temp, { flags: "wx", mode: 0o600 });
+      try {
+        for await (const chunk of req as AsyncIterable<Buffer>) {
+          if (full) continue;
+          size += chunk.length;
+          this.incoming += chunk.length;
+          if (size > max) full = new Refused(413, "web_err_too_large");
+          else if (stored + this.incoming > total) full = new Refused(507, "web_err_upload_total");
+          if (full) {
+            // Much more to come than allowed at all: not worth reading.
+            if (size > max) throw full;
+          } else if (!out.write(chunk)) await new Promise<void>((drained, failed) => out.once("drain", drained).once("error", failed));
+        }
+      } finally {
+        await new Promise<void>((closed) => out.end(() => closed()));
+      }
+      if (full) throw full;
+      if (!size || !req.complete) throw new Refused(400, "web_err_failed");
+      const info = await this.bot.music.inspect(temp);
+      if (!info) throw new Refused(415, "web_err_not_audio");
+      const final = await this.keep(temp, dir, name);
+      // ffprobe saw the hidden name: a file without a title tag is called after its real one.
+      const title = info.title.startsWith(INCOMING.slice(1)) || info.title === titleFromName(temp) ? titleFromName(final) : info.title;
+      await this.bot.music.addUpload(final, { ...info, title });
+      log.info(`Uploaded to ${join(dir, final)} (${size} bytes)`);
+      return { ok: true, message: plain(this.bot.t(who.roomId, "web_uploaded", { name: final })) };
+    } catch (e) {
+      if (e instanceof Refused) throw e;
+      log.warn(`Upload failed: ${errText(e)}`);
+      throw new Refused(500, "web_err_failed");
+    } finally {
+      await rm(temp, { force: true });
+      this.incoming -= size;
+      const left = this.uploading.get(who.hash)! - 1;
+      if (left) this.uploading.set(who.hash, left);
+      else this.uploading.delete(who.hash);
+    }
+  }
+
+  /** Give the checked file its name; an existing one is never overwritten. */
+  private async keep(temp: string, dir: string, name: string): Promise<string> {
+    const ext = extname(name), stem = name.slice(0, -ext.length);
+    for (let n = 1; n < 1000; n++) {
+      const final = n === 1 ? name : `${stem} (${n})${ext}`;
+      try {
+        await link(temp, join(dir, final));
+        return final;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      }
+    }
+    throw new Error(`too many files called ${name}`);
   }
 
   // ── covers ────────────────────────────────────────────────────────────────

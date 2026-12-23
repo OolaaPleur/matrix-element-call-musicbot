@@ -8,7 +8,7 @@ import { AudioQueue, which } from "./audio_queue.ts";
 import { CallWorkerHost, type CallHandle } from "./call_worker.ts";
 import { DATA_DIR, ROOT, defaultsText, fromRoot, type Config } from "./config.ts";
 import { Translations } from "./i18n.ts";
-import { MusicLibrary, cleanText, type Hit } from "./library.ts";
+import { MusicLibrary, cleanText, type Hit, folderLabel } from "./library.ts";
 import { errText, makeLogger } from "./log.ts";
 import { GuardProxy } from "./netguard.ts";
 import type { MatrixPort, RawEvent, RoomEventMeta } from "./matrix.ts";
@@ -251,7 +251,7 @@ export class IntegratedBot {
 
     const data = (name: string): string => join(this.dataDir, name);
     this.music = new MusicLibrary(config.MUSIC_DIR, data("library.json"), [config.AUDIO_DIR, this.dataDir],
-      config.LIBRARY_ENABLED);
+      config.LIBRARY_ENABLED, data("uploads"));
     this.workerE2ee = config.WORKER_E2EE_MODE === "true" ||
       (config.WORKER_E2EE_MODE === "auto" && existsSync(data("worker_device.json")));
     log.info(`Call audio E2EE: ${this.workerE2ee ? "on" : "off"} (worker.e2ee = ${config.WORKER_E2EE_MODE}` +
@@ -1289,8 +1289,8 @@ export class IntegratedBot {
     return false;
   }
 
-  private hitLine(hit: Hit): string {
-    if (hit.kind === "folder") return `📁 ${cleanText(hit.path)}`;
+  private hitLine(room: string, hit: Hit): string {
+    if (hit.kind === "folder") return `📁 ${cleanText(folderLabel(hit.path, this.t(room, "uploads_folder")))}`;
     const t = this.music.get(hit.path)!;
     return formatTrackLine("🎵 ", { title: t.title, artist: t.artist, track: t.title, duration: t.duration });
   }
@@ -1315,7 +1315,7 @@ export class IntegratedBot {
     }
     if (hits.length === 1) return this.pickFile(room, hits[0]!, front);
     this.fileResults.set(room, { at: now(), hits, front });
-    const lines = [`🔎 ${words}`, "", ...hits.map((hit, i) => `${i + 1}. ${this.hitLine(hit)}`)];
+    const lines = [`🔎 ${words}`, "", ...hits.map((hit, i) => `${i + 1}. ${this.hitLine(room, hit)}`)];
     lines.push("", this.t(room, "file_pick_hint", { prefix: this.prefix, minutes: Math.floor(SEARCH_RESULTS_TTL / 60) }));
     this.panels.send(room, lines.join("\n"), { kind: "filepick", picks: hits, front, buttons: DIGITS.slice(0, hits.length) }, SEARCH_RESULTS_TTL);
   }
@@ -1339,13 +1339,14 @@ export class IntegratedBot {
 
   private filesText(room: string, folder: string, wanted: number): { text: string; page: number; pages: number } {
     const { folders, tracks } = this.music.list(folder);
+    const label = folderLabel(folder, this.t(room, "uploads_folder"));
     const entries = [
-      ...folders.map((f) => `📁 ${cleanText(f.path.slice(folder ? folder.length + 1 : 0))} (${f.count})`),
-      ...tracks.map((t) => this.hitLine({ kind: "track", path: t.path })),
+      ...folders.map((f) => `📁 ${cleanText(folderLabel(f.path, this.t(room, "uploads_folder")).slice(folder ? label.length + 1 : 0))} (${f.count})`),
+      ...tracks.map((t) => this.hitLine(room, { kind: "track", path: t.path })),
     ];
     const pages = Math.max(1, Math.ceil(entries.length / FILES_PAGE));
     const page = Math.min(Math.max(0, wanted), pages - 1);
-    const lines = [`📂 ${cleanText(folder) || this.musicFolderName()}`, "", ...entries.slice(page * FILES_PAGE, (page + 1) * FILES_PAGE)];
+    const lines = [`📂 ${cleanText(label) || this.musicFolderName()}`, "", ...entries.slice(page * FILES_PAGE, (page + 1) * FILES_PAGE)];
     lines.push("", this.t(room, "files_hint", { prefix: this.prefix }));
     if (pages > 1) lines.push(this.t(room, "queue_page", { page: page + 1, pages }));
     return { text: lines.join("\n"), page, pages };
