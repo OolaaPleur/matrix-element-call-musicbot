@@ -174,11 +174,25 @@ export class RoomPlayer {
 
   // ── call ──────────────────────────────────────────────────────────────────
 
+  private joining: Promise<boolean> | null = null;
+
+  /** Join the call and continue what was playing. One at a time: a `play` while the bot is coming back by
+   *  itself waits for that join; a second one would start the song again from the beginning. */
   async join(announceIfAlreadyJoined = false): Promise<boolean> {
+    if (this.joining) return this.joining;
     if (this.inCall) {
       if (announceIfAlreadyJoined) this.say("already_joined_room_call");
       return true;
     }
+    this.joining = this.joinNow();
+    try {
+      return await this.joining;
+    } finally {
+      this.joining = null;
+    }
+  }
+
+  private async joinNow(): Promise<boolean> {
     if (!this.worker.available) {
       this.worker.release();
       this.say("call_worker_not_found");

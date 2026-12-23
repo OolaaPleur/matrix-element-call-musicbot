@@ -88,6 +88,21 @@ describe("everyone left", () => {
     assert.ok(p.pausedAt !== null);
   });
 
+  it("a `play` while the bot is coming back neither joins again nor restarts the song", async () => {
+    const r = make();
+    await leftAlone(r);
+    const plays = r.worker(A).plays.length;
+    const sent = r.matrix.sent.length;
+    joins(r, ALICE);
+    await r.cmd(A, "play other_6000");
+    await sleep(100);
+    await r.flush();
+    assert.equal(r.worker(A).plays.length, plays + 1);
+    near(r.worker(A).plays.at(-1)!.start, 100.05);
+    assert.deepEqual(r.titles(A), ["long_6000", "other_6000"]);
+    assert.equal(r.matrix.sent.slice(sent).filter((s) => /Joined/.test(String(s.content["body"]))).length, 1);
+  });
+
   it("leaves after the timeout and comes back by itself at the same place", async () => {
     const r = make();
     await leftAlone(r);
