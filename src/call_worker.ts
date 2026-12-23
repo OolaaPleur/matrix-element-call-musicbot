@@ -65,10 +65,13 @@ export interface PlayOptions {
   start?: number;
   /** start paused (seek while paused) */
   paused?: boolean;
+  /** radio: ffmpeg reaches the network only through this proxy */
+  guardProxy?: string;
 }
 
 const playFields = (o: PlayOptions = {}): Record<string, unknown> => ({
   ...(o.start && o.start > 0 ? { start: o.start } : {}), ...(o.paused ? { paused: true } : {}),
+  ...(o.guardProxy ? { guard_proxy: o.guardProxy } : {}),
 });
 
 export interface HostOptions {

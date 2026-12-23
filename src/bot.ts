@@ -3,11 +3,12 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CancelledError, Mutex, Task, settledWithin, sleep, withTimeout } from "./aio.ts";
-import { AudioQueue, which } from "./audio_queue.ts";
+import { AudioQueue, which, type Downloaded } from "./audio_queue.ts";
 import { CallWorkerHost, type CallHandle } from "./call_worker.ts";
 import { DATA_DIR, ROOT, defaultsText, fromRoot, type Config } from "./config.ts";
 import { Translations } from "./i18n.ts";
 import { errText, makeLogger } from "./log.ts";
+import { GuardProxy } from "./netguard.ts";
 import type { MatrixPort, RawEvent, RoomEventMeta } from "./matrix.ts";
 import { codePointCompare, isDict, jsonAscii, pyFixed, pyRound, setOwn } from "./pycompat.ts";
 import { loadState, saveState, type SavedRoom } from "./playback_state.ts";
@@ -38,7 +39,7 @@ const PRIORITY: Record<Priority, number> = { critical: 0, normal: 1, noisy: 2 };
 const COMMANDS = new Set([
   "help", "config", "defaults", "join", "leave", "play", "playnext", "search", "remove", "lang", "queue", "nowplaying",
   "diag", "audio", "normalize", "fadein", "volume", "history", "save", "queues", "deletequeue", "renamequeue", "load",
-  "skip", "loop", "shuffle", "pause", "resume", "stop", "status", "seek", "clear",
+  "skip", "loop", "shuffle", "pause", "resume", "stop", "status", "seek", "clear", "radio", "soundcloud",
 ]);
 
 const ALIASES = new Map(Object.entries({
@@ -46,7 +47,7 @@ const ALIASES = new Map(Object.entries({
   rm: "remove", language: "lang", q: "queue", np: "nowplaying", d: "diag", a: "audio", norm: "normalize", fi: "fadein",
   v: "volume", hist: "history", s: "skip", lp: "loop", ps: "pause", unpause: "resume", rs: "resume", sh: "shuffle",
   random: "shuffle", rnd: "shuffle", x: "stop", st: "status", sv: "save", ld: "load", qs: "queues", dq: "deletequeue",
-  rq: "renamequeue", cfg: "config", df: "defaults", sk: "seek", cl: "clear",
+  rq: "renamequeue", cfg: "config", df: "defaults", sk: "seek", cl: "clear", sc: "soundcloud",
 }));
 
 interface OutboundMessage {
@@ -200,6 +201,8 @@ export class IntegratedBot {
   readonly savedQueues: SavedQueueStore;
   readonly translations: Translations;
   readonly workerHost: CallWorkerHost;
+  /** ffmpeg's way out for radio: public addresses only */
+  readonly guard = new GuardProxy();
   readonly workerE2ee: boolean;
   /** call room id -> normalize/fade-in/volume set by commands */
   readonly roomAudio = new Map<string, AudioSettings>();
@@ -685,6 +688,7 @@ export class IntegratedBot {
       `Stream first when idle: ${onoff(c.STREAM_FIRST_IDLE)}`,
       `Stream prefetch current: ${onoff(c.STREAM_PREFETCH_CURRENT)}`,
       `Stream retry to file on fail: ${onoff(c.STREAM_RETRY_TO_FILE_ON_FAIL)}`,
+      `SoundCloud fallback: ${onoff(c.SOUNDCLOUD_FALLBACK)}`,
       `Skip cooldown: ${s(c.SKIP_COOLDOWN_SECONDS)}`,
       `Worker restarts: ${c.WORKER_MAX_RESTART_ATTEMPTS}`,
       `Worker heartbeat: ${s(c.WORKER_HEARTBEAT_INTERVAL)}`,
@@ -941,6 +945,14 @@ export class IntegratedBot {
       case "play":
       case "playnext":
         return this.play(room, command, args);
+      case "radio":
+        return this.playRadio(room, args);
+      case "soundcloud": {
+        if (!args) return reply("usage_soundcloud", { prefix });
+        const [ok, found] = await this.library.findSoundcloud(args);
+        if (!ok) return found === "No results found" ? reply("no_results_found") : reply("search_failed", { results: found });
+        return this.play(room, "play", found.url, { single: true });
+      }
       case "queue":
         return this.showQueue(room);
       case "nowplaying": {
@@ -1044,7 +1056,12 @@ export class IntegratedBot {
         const snapshot: SavedTrack[] = [];
         let skipped = 0;
         for (const item of player.tracks.tracks()) {
-          if (item.source_url) snapshot.push({ source_url: item.source_url, title: item.title ?? null, duration: item.duration ?? null });
+          if (item.source_url) {
+            snapshot.push({
+              source_url: item.source_url, title: item.title ?? null, duration: item.duration ?? null,
+              ...(item.radio ? { radio: item.radio } : {}),
+            });
+          }
           else skipped++;
         }
         if (!snapshot.length) return reply("nothing_saveable_queue_right");
@@ -1117,7 +1134,8 @@ export class IntegratedBot {
             const pool = [...pending];
             const keep: Track[] = [];
             for (const item of queue) {
-              if (item.source_url) pool.push(item.source_url);
+              // Radio stays as it is: a source in the pool would be downloaded.
+              if (item.source_url && !item.radio) pool.push(item.source_url);
               else keep.push(item);
             }
             shuffle(pool);
@@ -1161,6 +1179,7 @@ export class IntegratedBot {
         const answer = await player.playbackLock.run(async () => {
           const current = player.tracks.current;
           if (!current || player.currentTrackStartedAt === null) return t("nothing_playing");
+          if (current.radio) return t("seek_radio");
           const to = Math.max(0, target.relative ? Math.round(player.position()) + target.seconds : target.seconds);
           if (current.duration !== null && current.duration !== undefined && to >= current.duration) {
             return t("seek_past_end", { duration: formatDuration(current.duration) });
@@ -1253,7 +1272,8 @@ export class IntegratedBot {
     this.sendMessage(room, lines.join("\n"));
   }
 
-  private async play(room: string, command: "play" | "playnext", rawArgs: string): Promise<void> {
+  /** `single`: the URL of one track (no playlist check). */
+  private async play(room: string, command: "play" | "playnext", rawArgs: string, o: { single?: boolean } = {}): Promise<void> {
     const t = (key: string, values: Record<string, unknown> = {}): string => this.t(room, key, values);
     const reply = (key: string, values: Record<string, unknown> = {}): void => this.sendMessage(room, t(key, values));
     // playnext: the track goes to the front of the queue instead of the end.
@@ -1273,6 +1293,8 @@ export class IntegratedBot {
       player.cancelBackgroundLoad();
 
       let playlist: { title: string | null; entries: string[]; info?: Map<string, Track> | undefined } | null = null;
+      // What was typed as words may fall back to SoundCloud; a link is never replaced.
+      const query = !o.single && !isSpotifyLink(args) && !AudioQueue.looksLikeUrl(AudioQueue.normalizeMediaUrl(args)) ? args : null;
       // Spotify audio is DRM-protected: read title/artists from Spotify,
       // then search YouTube like a plain text query.
       if (isSpotifyLink(args)) {
@@ -1290,7 +1312,7 @@ export class IntegratedBot {
         } else {
           playlist = { title: item.name, entries: item.tracks.map((x) => x.query) };
         }
-      } else if (AudioQueue.looksLikeUrl(args) && !AudioQueue.isSingleVideoUrl(AudioQueue.normalizeMediaUrl(args))) {
+      } else if (!o.single && AudioQueue.looksLikeUrl(args) && !AudioQueue.isSingleVideoUrl(AudioQueue.normalizeMediaUrl(args))) {
         // A plain video link can't be a playlist: skip the yt-dlp probe.
         const [ok, resolved] = await this.library.resolvePlaylistEntries(args);
         if (ok && resolved.is_playlist) playlist = resolved;
@@ -1305,40 +1327,77 @@ export class IntegratedBot {
         if (!AudioQueue.looksLikeUrl(args)) this.sendMessage(room, t("searching", { args }), "noisy");
         this.sendMessage(room, t("downloading"), "noisy");
       }
-      const [ok, result] = await this.library.downloadAudio(args);
-      if (!ok) return reply("download_failed", { result });
-      if (result.source_url && player.tracks.hasSource(result.source_url)) {
-        return reply("track_already_playing_queued", { prefix: this.prefix });
-      }
-
-      const queued = await player.playbackLock.run(() => {
-        const hadCurrent = player.tracks.current !== null || player.worker.state === "playing";
-        player.addDownloaded(result);
-        const queue = player.tracks.queue;
-        if (front && hadCurrent) queue.unshift(queue.pop() as Track);
-        if (!hadCurrent) return null;
-        const added = queue[front ? 0 : queue.length - 1] as Track;
-        const position = front ? 1 : queue.length;
-
-        const remaining = player.currentTrackRemainingSeconds();
-        let known = remaining !== null, eta = remaining ?? 0;
-        // Sum the durations of the tracks ahead of the newly queued one.
-        for (const item of queue.slice(0, position - 1)) {
-          if (known && item.duration !== null && item.duration !== undefined) eta += item.duration;
-          else known = false;
+      let [ok, result] = await this.library.downloadAudio(args);
+      // An error, not "no results": SoundCloud gets one try.
+      if (!ok && query !== null && this.config.SOUNDCLOUD_FALLBACK && result !== "No results found") {
+        const [found, track] = await this.library.findSoundcloud(query);
+        if (found) {
+          const [again, fromSoundcloud] = await this.library.downloadAudio(track.url);
+          if (again) {
+            log.warn(`YouTube failed for ${JSON.stringify(query)}, using SoundCloud: ${String(result).split("\n").at(-1)}`);
+            reply("soundcloud_fallback", { title: track.title });
+            [ok, result] = [true, fromSoundcloud];
+          }
         }
-        const lines = [
-          t(front ? "queued_next" : "queued", { title: displayTitle(added) || result.title }),
-          t("queued_position", { position }),
-          t("starts_in", { eta: formatDuration(known ? eta : null) }),
-        ];
-        const next = player.nextTrackTitle();
-        if (next) lines.push(t("up_next", { title: next }));
-        return lines.join("\n");
-      });
-      if (queued !== null) this.sendMessage(room, queued);
-      else await player.playbackLock.run(() => player.advanceQueue({ forceNext: true }));
+      }
+      if (!ok) return this.downloadFailed(room, result as string);
+      await this.enqueue(room, player, result as Downloaded, front);
     });
+  }
+
+  private downloadFailed(room: string, result: string): void {
+    const radio = /^radio:(\w+)$/.exec(result)?.[1];
+    this.sendMessage(room, radio ? this.t(room, `radio_${radio}`) : this.t(room, "download_failed", { result }));
+  }
+
+  /** `radio <url>`: queued like a track, never downloaded. */
+  private async playRadio(room: string, args: string): Promise<void> {
+    if (!args) return this.sendMessage(room, this.t(room, "usage_radio", { prefix: this.prefix }));
+    const player = this.player(room);
+    if (await this.refuseAtCallLimit(player, room)) return;
+    await player.playRequestLock.run(async () => {
+      player.cancelBackgroundLoad();
+      const [ok, result] = await this.library.radioSource(args);
+      if (!ok) return this.downloadFailed(room, result);
+      if (!(await this.joinCall(player))) return;
+      await this.enqueue(room, player, result, false);
+    });
+  }
+
+  /** Queue a track that is ready and say so; idle: start it. */
+  private async enqueue(room: string, player: RoomPlayer, result: Downloaded, front: boolean): Promise<void> {
+    const t = (key: string, values: Record<string, unknown> = {}): string => this.t(room, key, values);
+    if (result.source_url && player.tracks.hasSource(result.source_url)) {
+      return this.sendMessage(room, t("track_already_playing_queued", { prefix: this.prefix }));
+    }
+
+    const queued = await player.playbackLock.run(() => {
+      const hadCurrent = player.tracks.current !== null || player.worker.state === "playing";
+      player.addDownloaded(result);
+      const queue = player.tracks.queue;
+      if (front && hadCurrent) queue.unshift(queue.pop() as Track);
+      if (!hadCurrent) return null;
+      const added = queue[front ? 0 : queue.length - 1] as Track;
+      const position = front ? 1 : queue.length;
+
+      const remaining = player.currentTrackRemainingSeconds();
+      let known = remaining !== null, eta = remaining ?? 0;
+      // Sum the durations of the tracks ahead of the newly queued one.
+      for (const item of queue.slice(0, position - 1)) {
+        if (known && item.duration !== null && item.duration !== undefined) eta += item.duration;
+        else known = false;
+      }
+      const lines = [
+        t(front ? "queued_next" : "queued", { title: displayTitle(added) || result.title }),
+        t("queued_position", { position }),
+        t("starts_in", { eta: formatDuration(known ? eta : null) }),
+      ];
+      const next = player.nextTrackTitle();
+      if (next) lines.push(t("up_next", { title: next }));
+      return lines.join("\n");
+    });
+    if (queued !== null) this.sendMessage(room, queued);
+    else await player.playbackLock.run(() => player.advanceQueue({ forceNext: true }));
   }
 
   private async playPlaylist(
@@ -1394,13 +1453,15 @@ export class IntegratedBot {
     reply("loading_saved_queue", { name });
 
     const sources: string[] = [];
+    const radio = new Map<string, Track>();
     let failures = 0;
     for (const track of tracks) {
       const url = isDict(track) ? track.source_url : null;
       if (url) sources.push(url);
       else failures++;
+      if (url && track.radio) radio.set(url, { title: track.title, source_url: url, radio: track.radio });
     }
-    const [first, firstIndex, downloadFailures] = await player.downloadFirstAvailableSource(sources);
+    const [first, firstIndex, downloadFailures] = await player.downloadFirstAvailableSource(sources, radio);
     failures += downloadFailures;
     if (!first) return reply("could_not_load_any", { name });
 
@@ -1420,7 +1481,7 @@ export class IntegratedBot {
 
     const remaining = sources.filter((_s, i) => i !== firstIndex);
     if (remaining.length) {
-      player.startBackgroundLoad(name, remaining, { dedupeExisting: false, sourceLabel: "saved queue" });
+      player.startBackgroundLoad(name, remaining, { dedupeExisting: false, sourceLabel: "saved queue", info: radio });
       reply("more_tracks_queued", { count: remaining.length });
     } else if (failures) {
       reply("failed_count", { failures });
@@ -1527,6 +1588,7 @@ export class IntegratedBot {
     }
     this.library.close();
     this.library.cleanupOnShutdown();
+    this.guard.close();
     this.dispatcher?.cancel();
     await this.workerHost.shutdown();
     this.matrix.stop();

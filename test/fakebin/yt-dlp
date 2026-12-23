@@ -8,7 +8,42 @@ const out = args.indexOf("-o");
 const target = out >= 0 ? args[args.length - 1] : args[args.length - 1];
 if (process.env.FAKE_YTDLP_LOG) fs.appendFileSync(process.env.FAKE_YTDLP_LOG, JSON.stringify({ download: out >= 0, target }) + "\n");
 
+const fail = (message) => { process.stderr.write(`ERROR: ${message}\n`); process.exit(1); };
+const print = (info) => console.log(JSON.stringify(info));
+
+// SoundCloud: the query names what the hits are like ("drm preview short ok" = one of each, in that order)
+const sc = /^scsearch\d+:(.*)$/.exec(target)?.[1];
+if (sc !== undefined) {
+    if (sc === "nothing") { print({ entries: [] }); process.exit(0); }
+    print({ entries: sc.split(" ").map((kind, i) => ({ url: `https://soundcloud.com/test/${kind}-${i}` })) });
+    process.exit(0);
+}
+if (target.startsWith("https://soundcloud.com/")) {
+    const kind = target.split("/").at(-1).split("-")[0];
+    if (kind === "drm") fail("This track is DRM protected");
+    if (kind === "preview" && args.join(" ").includes("format_id!*=preview")) fail("Requested format is not available");
+    const info = { id: kind, webpage_url: target, title: `SC ${kind}`, duration: kind === "short" ? 30 : 200, url: "https://cf-media.sndcdn.com/x" };
+    if (out >= 0) fs.copyFileSync(process.env.FAKE_AUDIO, args[out + 1].replace("%(ext)s", "opus"));
+    if (out < 0 || args.includes("--dump-json")) print(info);
+    process.exit(0);
+}
+// a direct media link (the generic extractor): no duration
+if (/^http:\/\/127\./.test(target)) {
+    if (args.includes("--flat-playlist")) print({ _type: "video", direct: true });
+    else if (out >= 0) fail("an endless download");
+    else print({ id: "x", webpage_url: target, title: "stream", direct: true, url: target });
+    process.exit(0);
+}
+
 const name = /^ytsearch\d+:(.*)$/.exec(target)?.[1] ?? new URL(target).searchParams.get("v");
+if (name.startsWith("broken")) fail("Sign in to confirm you're not a bot");
+if (name === "none") { print({ entries: [] }); process.exit(0); }
+if (name.startsWith("live")) {
+    const live = { id: name, webpage_url: `https://www.youtube.com/watch?v=${name}`, title: `Live ${name}`, is_live: true, url: "https://example.invalid/live.m3u8" };
+    if (out >= 0 && !args.join(" ").includes("--match-filters !is_live")) fail("an endless download");
+    if (out < 0) print(live);
+    process.exit(0);
+}
 const id = name.replace(/\s+/g, "-");
 const info = { id, webpage_url: `https://www.youtube.com/watch?v=${id}`, title: `Test Artist - Song ${id}`, duration: 30, channel: "Test Channel", url: "" };
 if (out >= 0) {

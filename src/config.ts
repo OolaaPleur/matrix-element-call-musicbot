@@ -51,6 +51,7 @@ export const DEFAULTS = {
   cacheMode: "size_lru", cacheMaxBytes: 1_073_741_824, cacheDeleteAfterPlayback: false, cacheDeleteOnShutdown: true,
   searchMode: "fast", searchTimeoutSeconds: 8.0, extractorRetries: 1, downloadFormat: "opus", audioQuality: "best",
   streamFirstIdle: true, streamPrefetchCurrent: true, streamRetryToFileOnFail: true, proxy: "",
+  soundcloudFallback: true,
   maxRestartAttempts: 3, heartbeatInterval: 10.0, skipCooldown: 1.0, stopTimeoutRestartThreshold: 2,
   membershipMode: "legacy", stereo: true, audioBitrateKbps: 128, e2ee: "auto", maxCalls: 1, leaveWhenAlone: true,
   leaveWhenAloneSeconds: 60.0, resumeWhenBackMinutes: 30, workerLogMaxBytes: 2_000_000, workerLogBackups: 5, playlistMaxTracks: 50,
@@ -89,6 +90,7 @@ export function defaultsText(): string {
     `audio.stream_prefetch_current = ${d.streamPrefetchCurrent}`,
     `audio.stream_retry_to_file_on_fail = ${d.streamRetryToFileOnFail}`,
     `audio.proxy = ""`,
+    `audio.soundcloud_fallback = ${d.soundcloudFallback}`,
     `worker.max_restart_attempts = ${d.maxRestartAttempts}`,
     `worker.heartbeat_interval_seconds = ${f(d.heartbeatInterval)}`,
     `worker.skip_cooldown_seconds = ${f(d.skipCooldown)}`,
@@ -290,6 +292,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, dataDir: string
     SCROBBLER_EVENTS: bool("SCROBBLER_EVENTS", "bot", "scrobbler_events", d.scrobblerEvents),
     PLAYLIST_MAX_TRACKS_PER_REQUEST: playlistMaxTracks,
     PLAYLIST_BACKGROUND_LOAD_CONCURRENCY: playlistConcurrency,
+    SOUNDCLOUD_FALLBACK: bool("SOUNDCLOUD_FALLBACK", "audio", "soundcloud_fallback", d.soundcloudFallback),
     PROXY: str("PROXY", "audio", "proxy", d.proxy),
   };
   if (config.VOLUME_PERCENT > 200) throw new ConfigError("VOLUME_PERCENT/audio.volume_percent must be between 0 and 200");

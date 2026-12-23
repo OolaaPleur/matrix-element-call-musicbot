@@ -159,6 +159,14 @@
 # looping_queue = "🔁 (looping the queue)"
 # left_call_alone_return = "ℹ️ Left the call: nobody else was in it. I'll come back by myself if someone joins within {minutes} min, otherwise `{prefix} join` continues."
 # return_cancelled = "✅ I won't come back by myself. The queue is kept, `{prefix} join` continues it."
+# usage_radio = "❌ Usage: {prefix} radio <stream URL>"
+# radio_bad_url = "❌ Radio needs an http(s) stream URL"
+# radio_blocked = "❌ That address isn't allowed: it is in a private or local network"
+# radio_unreachable = "❌ Could not reach that stream"
+# radio_not_stream = "❌ That link isn't an audio stream"
+# seek_radio = "❌ Can't seek in a radio stream"
+# usage_soundcloud = "❌ Usage: {prefix} soundcloud <query>"
+# soundcloud_fallback = "ℹ️ YouTube failed, using SoundCloud: {title}"
 # help = """
 # 🎵 Commands  (prefix: {prefix})
 #
@@ -169,6 +177,8 @@
 # {prefix} leave (lv) - leave current Element Call
 # {prefix} play (p) <url-or-query> - add track and auto-join call if needed
 # {prefix} playnext (pn) <url-or-query> - add track to the front of the queue
+# {prefix} soundcloud (sc) <query> - play from SoundCloud
+# {prefix} radio <url> - play an internet radio stream
 # {prefix} search (sr) <query> - show {results} results; then {prefix} play <n> / {prefix} playnext <n>
 # {prefix} queue (q) - show queue with ETA
 # {prefix} remove (rm) <n> - remove track n of the queue

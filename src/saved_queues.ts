@@ -7,6 +7,8 @@ export interface SavedTrack {
   source_url: string;
   title?: string | null;
   duration?: number | null;
+  /** an endless stream: resolved, never downloaded */
+  radio?: "stream" | "live";
 }
 
 interface Data {

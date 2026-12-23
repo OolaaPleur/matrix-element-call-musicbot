@@ -8,6 +8,7 @@ import { basename, delimiter, extname, join, resolve, sep } from "node:path";
 import { CancelledError, Mutex, throwIfAborted } from "./aio.ts";
 import { errText, makeLogger } from "./log.ts";
 import { hostname, isDict, parseQsl, urlencode, urlparse, urlunparse } from "./pycompat.ts";
+import { RadioError, isEndless, radioUrl, resolveRadio } from "./radio.ts";
 import type { Track } from "./track_meta.ts";
 
 const log = makeLogger("audio_queue");
@@ -17,6 +18,7 @@ const CACHE_SUFFIXES = new Set([".wav", ".mp3", ".ogg", ".m4a", ".opus"]);
 const YTDLP_JS_RUNTIME = ["--js-runtimes", "node"];
 // One extraction gives both the metadata and a direct stream URL; "/best": sites without an audio-only format.
 const YTDLP_STREAM_FORMAT = "bestaudio/best";
+const SOUNDCLOUD_FORMAT = "bestaudio[format_id!*=preview]/best[format_id!*=preview]";
 const INFO_CACHE_MAX = 256;
 // Query parameters of a YouTube watch URL that change what is played.
 const YOUTUBE_KEPT_PARAMS = new Set(["v", "list", "index"]);
@@ -44,11 +46,16 @@ export interface Resolved {
   track: string;
   album: string;
   channel: string;
+  /** endless: `direct` = a media link that never ends, `extractor` = a live broadcast yt-dlp knows */
+  live?: "direct" | "extractor" | null;
 }
 
 export interface Downloaded extends Resolved {
+  /** "" for radio, which is never downloaded */
   file: string;
   non_cacheable: boolean;
+  /** `stream` = resolved with resolveRadio, `live` = with yt-dlp */
+  radio?: "stream" | "live";
 }
 
 export interface StreamSource extends Resolved {
@@ -352,13 +359,15 @@ export class AudioQueue {
 
   // ── metadata ──────────────────────────────────────────────────────────────
 
-  private async resolveMediaInfo(dlp: string, queryOrUrl: string, signal: AbortSignal): Promise<Result<Resolved>> {
+  private async resolveMediaInfo(
+    dlp: string, queryOrUrl: string, signal: AbortSignal, format: string = YTDLP_STREAM_FORMAT,
+  ): Promise<Result<Resolved>> {
     const target = AudioQueue.looksLikeUrl(queryOrUrl) ? queryOrUrl : `ytsearch1:${queryOrUrl}`;
     const cmd = [
       dlp, "--no-playlist",
       // A channel or tab URL is a playlist that --no-playlist doesn't reduce: without -I 1
       // yt-dlp extracts every video in it only for the first one to be used.
-      "--playlist-items", "1", "--dump-single-json", "-f", YTDLP_STREAM_FORMAT,
+      "--playlist-items", "1", "--dump-single-json", "-f", format,
       "--extractor-retries", String(this.extractorRetries), ...YTDLP_JS_RUNTIME, ...this.cookiesArgs(),
     ];
     if (this.searchMode === "fast") cmd.push("--no-warnings", "--socket-timeout", this.socketTimeout());
@@ -373,7 +382,8 @@ export class AudioQueue {
       return [false, "Could not parse media metadata"];
     }
     const result = this.infoFromJson(data, queryOrUrl);
-    if (result[0] && AudioQueue.looksLikeUrl(queryOrUrl)) this.rememberInfo(result[1], queryOrUrl);
+    if (result[0] && result[1].live === "direct" && !(await isEndless(result[1].stream_url ?? result[1].source_url))) result[1].live = null;
+    if (result[0] && !result[1].live && AudioQueue.looksLikeUrl(queryOrUrl)) this.rememberInfo(result[1], queryOrUrl);
     return result;
   }
 
@@ -409,7 +419,11 @@ export class AudioQueue {
       album: str(entry["album"]),
       channel: str(entry["channel"] || entry["uploader"]),
     };
-    this.rememberInfo(out);
+    if (entry["is_live"] === true) out.live = "extractor";
+    // Without a duration a direct link may be a file or a stream: resolveMediaInfo looks.
+    else if (entry["direct"] === true && typeof duration !== "number") out.live = "direct";
+    // A live answer is not kept: it has to be resolved again each time.
+    else this.rememberInfo(out);
     return [true, out];
   }
 
@@ -541,6 +555,66 @@ export class AudioQueue {
     return [true, results];
   }
 
+  // ── radio and SoundCloud ──────────────────────────────────────────────────
+
+  /** A radio stream as a track: nothing is downloaded. Errors are `radio:<code>`. */
+  async radioSource(url: string): Promise<Result<Downloaded>> {
+    try {
+      const radio = await resolveRadio(url);
+      const source = radioUrl(url);
+      return [true, {
+        file: "", title: radio.title, duration: null, source_url: source, stream_url: radio.streamUrl, radio: "stream",
+        non_cacheable: true, artist: "", track: "", album: "", channel: "",
+      }];
+    } catch (e) {
+      if (!(e instanceof RadioError)) throw e;
+      log.warn(`Radio ${url}: ${e.code} (${e.message})`);
+      return [false, `radio:${e.code}`];
+    }
+  }
+
+  private async liveResult(info: Resolved): Promise<Result<Downloaded>> {
+    if (info.live === "direct") return this.radioSource(info.source_url);
+    if (!info.stream_url) return [false, "No stream source available"];
+    return [true, { ...info, file: "", duration: null, radio: "live", non_cacheable: true }];
+  }
+
+  /** The first of SoundCloud's top 5 for `query` that can be played in full: its URL and title. */
+  async findSoundcloud(query: string, signal?: AbortSignal): Promise<Result<{ url: string; title: string }>> {
+    const dlp = this.ytdlp();
+    if (!dlp) return [false, "yt-dlp (or youtube-dlp) is not installed"];
+    const s = this.signalFor(signal);
+    const cmd = [
+      dlp, "--flat-playlist", "--dump-single-json", "--extractor-retries", String(this.extractorRetries),
+      ...YTDLP_JS_RUNTIME, ...this.cookiesArgs(), ...this.proxyArgs(), `scsearch5:${query.trim()}`,
+    ];
+    const r = await runCommand(cmd, s);
+    if (r.code !== 0) return [false, r.stderr.trim() || "Search failed"];
+    let data: unknown;
+    try {
+      data = JSON.parse(r.stdout);
+    } catch {
+      return [false, "Could not parse search results"];
+    }
+    for (const item of isDict(data) && Array.isArray(data["entries"]) ? data["entries"] : []) {
+      const url = isDict(item) ? String(item["webpage_url"] || item["url"] || "") : "";
+      if (!AudioQueue.looksLikeUrl(url)) continue;
+      // Fails for DRM and blocked tracks, and where there is only a preview.
+      const [ok, info] = await this.resolveMediaInfo(dlp, url, s, SOUNDCLOUD_FORMAT);
+      if (!ok) {
+        log.info(`SoundCloud: skipping ${url}: ${info.split("\n").at(-1)}`);
+        continue;
+      }
+      const preview = info.stream_url?.includes("/preview/") || (info.duration !== null && Math.abs(info.duration - 30) <= 0.5);
+      if (preview) {
+        log.info(`SoundCloud: skipping a 30-second preview: ${url}`);
+        continue;
+      }
+      return [true, { url: info.source_url, title: info.title }];
+    }
+    return [false, "No results found"];
+  }
+
   // ── downloads ─────────────────────────────────────────────────────────────
 
   private lockKey(queryOrUrl: string): string {
@@ -633,6 +707,8 @@ export class AudioQueue {
       resolved = info;
     }
     if (resolved === null) return this.fetchAudio(dlp, q, null, signal);
+    // Endless: never downloaded.
+    if (resolved.live) return this.liveResult(resolved);
 
     if (this.searchMode === "fast" && !isUrl) this.searchCache.set(queryKey, { ...resolved });
     const r = resolved;
@@ -659,7 +735,8 @@ export class AudioQueue {
     const cmd = [dlp];
     if (this.searchMode === "fast") cmd.push("--no-warnings", "--socket-timeout", this.socketTimeout());
     cmd.push(...this.cookiesArgs(), ...this.proxyArgs());
-    if (resolved === null) cmd.push("--dump-json", "--no-simulate");
+    // A live broadcast must not be downloaded: it never ends.
+    if (resolved === null) cmd.push("--dump-json", "--no-simulate", "--match-filters", "!is_live");
     cmd.push(
       "--no-playlist", "--playlist-items", "1", // never more than one file, whatever the URL turns out to be
       "-x", "--audio-format", YTDLP_AUDIO_FORMAT_MAP[this.downloadFormat] as string,
@@ -681,6 +758,11 @@ export class AudioQueue {
 
       if (resolved === null) {
         const line = run.stdout.split(/\r?\n/).reverse().find((l) => l.startsWith("{"));
+        if (!line) {
+          // Filtered out as live?
+          const [ok, info] = await this.resolveMediaInfo(dlp, url, signal);
+          if (ok && info.live) return this.liveResult(info);
+        }
         let data: unknown = null;
         try { data = line ? JSON.parse(line) : null; } catch { /* handled below */ }
         const [ok, info] = data ? this.infoFromJson(data, url) : [false, "Could not parse media metadata"] as Result<Resolved>;
@@ -783,7 +865,7 @@ export class TrackQueue {
 
   addToQueue(t: Downloaded): void {
     const entry: Track = {
-      file: t.file,
+      ...(t.radio ? { radio: t.radio, stream_url: t.stream_url ?? null } : { file: t.file }),
       title: t.title || basename(t.file),
       duration: t.duration,
       source_url: t.source_url,

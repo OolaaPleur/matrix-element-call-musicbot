@@ -16,6 +16,9 @@ export interface Track {
   /** what the worker is playing for this track right now (file path or stream URL) */
   active_source?: string;
   stream_file_retry_done?: boolean;
+  /** an endless stream: no duration, no file, no scrobbling. `stream` = a radio URL, `live` = a
+   *  broadcast resolved by yt-dlp. */
+  radio?: "stream" | "live";
 }
 
 export function detectSource(url: string): "youtube_music" | "youtube" | "other" {

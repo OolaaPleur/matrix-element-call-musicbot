@@ -299,6 +299,11 @@ export class RoomPlayer {
 
   /** New active play for the scrobbler; announces it if the metadata is usable. */
   startPlayTracking(track: Track): void {
+    // Radio isn't a track somebody listened to: no scrobbler events.
+    if (track.radio) {
+      this.activePlay = null;
+      return;
+    }
     const [artist, trackName, album, quality] = extractMetadata(track);
     const playId = randomUUID();
     const participants = this.bot.getCallParticipants(this.roomId);
@@ -367,6 +372,8 @@ export class RoomPlayer {
     }
     await this.ensureSource(track);
     if (preStop && this.worker.state === "playing") await this.worker.stopPlayback(true, 3000);
+    // Radio has no position, and its ffmpeg gets the address check.
+    if (track.radio) o = { paused: o.paused ?? false, guardProxy: await this.bot.guard.url() };
     let source: string;
     if (track.file) {
       source = track.file;
@@ -397,7 +404,13 @@ export class RoomPlayer {
   private async ensureSource(track: Track): Promise<void> {
     if (track.stream_url || (track.file && existsSync(track.file)) || !track.source_url) return;
     delete track.file;
-    if (this.config.STREAM_FIRST_IDLE) {
+    if (track.radio === "stream") {
+      const [ok, result] = await this.library.radioSource(track.source_url);
+      if (!ok) throw new Error(result === "radio:blocked" ? this.t("radio_blocked") : this.t("radio_unreachable"));
+      track.stream_url = result.stream_url ?? null;
+      return;
+    }
+    if (track.radio === "live" || this.config.STREAM_FIRST_IDLE) {
       const [ok, result] = await this.library.resolveStreamSource(track.source_url);
       if (ok) {
         track.stream_url = result.stream_url;
@@ -405,6 +418,7 @@ export class RoomPlayer {
         return;
       }
       log.warn(`Could not resolve the stream of ${track.title}: ${result}`);
+      if (track.radio) throw new Error(result);
     }
     const [ok, result] = await this.library.downloadAudio(track.source_url);
     if (!ok) throw new Error(result);
@@ -477,7 +491,8 @@ export class RoomPlayer {
       return false;
     }
     const [success, result] = resolved;
-    if (!joinOk || !success) return false;
+    // A live broadcast goes the queue's way, which treats it as radio.
+    if (!joinOk || !success || result.live) return false;
 
     const sourceUrl = result.source_url;
     if (this.tracks.hasSource(sourceUrl)) {
@@ -535,6 +550,8 @@ export class RoomPlayer {
       log.info("Loop mode enabled - auto-advance disabled");
       return;
     }
+    // Radio plays until `skip` or `stop`.
+    if (this.tracks.current?.radio) return;
     if (duration == null) {
       log.warn("No duration available - auto-advance disabled for this track");
       return;
@@ -626,7 +643,7 @@ export class RoomPlayer {
 
   /** True if `track` was playing from a stream URL and can still fall back to a file. */
   private isRetryableStreamFailure(track: Track | null): boolean {
-    return Boolean(this.config.STREAM_RETRY_TO_FILE_ON_FAIL && track && track.stream_url &&
+    return Boolean(this.config.STREAM_RETRY_TO_FILE_ON_FAIL && track && !track.radio && track.stream_url &&
       track.active_source === track.stream_url && track.source_url && !track.stream_file_retry_done);
   }
 
@@ -749,10 +766,15 @@ export class RoomPlayer {
     await this.playbackLock.run(() => this.advanceQueue({ forceNext: !this.tracks.loopMode }), signal);
   }
 
-  async downloadFirstAvailableSource(sources: string[]): Promise<[Downloaded | null, number, number]> {
+  /** A source of a playlist or saved queue, ready to queue: downloaded, unless it is radio. */
+  private loadSource(url: string, info: Track | undefined, signal?: AbortSignal): Promise<Result<Downloaded>> {
+    return info?.radio === "stream" ? this.library.radioSource(url) : this.library.downloadAudio(url, signal);
+  }
+
+  async downloadFirstAvailableSource(sources: string[], info?: Map<string, Track>): Promise<[Downloaded | null, number, number]> {
     let failures = 0;
     for (const [index, url] of sources.entries()) {
-      const [ok, result] = await this.library.downloadAudio(url);
+      const [ok, result] = await this.loadSource(url, info?.get(url));
       if (ok) return [result, index, failures];
       failures++;
     }
@@ -783,7 +805,7 @@ export class RoomPlayer {
       if (o.dedupeExisting && this.tracks.hasSource(url)) continue;
 
       this.loadingSource = url;
-      const [ok, result] = await this.library.downloadAudio(url, signal);
+      const [ok, result] = await this.loadSource(url, this.pendingInfo.get(url), signal);
       if (!ok) {
         failures++;
         continue;
@@ -1008,7 +1030,7 @@ export class RoomPlayer {
       this.watchPlayback(generation, source);
     } catch (e) {
       log.error(`Failed to send track to call worker: ${errText(e)}`);
-      if (this.config.STREAM_RETRY_TO_FILE_ON_FAIL && !next.file && next.stream_url) {
+      if (this.config.STREAM_RETRY_TO_FILE_ON_FAIL && !next.radio && !next.file && next.stream_url) {
         this.say("stream_failed_retrying_from", {}, { priority: "critical" });
         if (await this.retryStreamTrackAsFile(next)) {
           this.say("now_playing", { title: displayTitle(next) });
@@ -1030,7 +1052,9 @@ export class RoomPlayer {
     const url = track.source_url;
     if (url && this.pendingSources && this.backgroundLoadAlive()) {
       this.pendingSources.push(url);
-      this.pendingInfo.set(url, { title: track.title, duration: track.duration ?? null, source_url: url });
+      this.pendingInfo.set(url, {
+        title: track.title, duration: track.duration ?? null, source_url: url, ...(track.radio ? { radio: track.radio } : {}),
+      });
     } else {
       this.tracks.queue.push(track);
     }

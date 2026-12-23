@@ -669,6 +669,15 @@ class CallWorker {
             // Before -i: input seeking, so timestamps (and the fade-in) start at 0.
             ffmpegArgs.push("-ss", start.toFixed(3));
         }
+        // Radio: someone in the room chose the URL. Only public addresses (the bot's proxy checks every
+        // connection, also redirects and HLS segments) and only web protocols.
+        const env = { ...process.env };
+        if (options.guardProxy) {
+            env.http_proxy = options.guardProxy;
+            delete env.no_proxy;
+            delete env.NO_PROXY;
+            ffmpegArgs.push("-protocol_whitelist", "http,https,tls,tcp,httpproxy,crypto");
+        }
         ffmpegArgs.push("-i", sourceLabel);
         if (audioFilters.length > 0) {
             ffmpegArgs.push("-af", audioFilters.join(","));
@@ -679,7 +688,7 @@ class CallWorker {
         const ffmpeg = spawn(
             "ffmpeg",
             ffmpegArgs,
-            { stdio: ["ignore", "pipe", "pipe"] },
+            { stdio: ["ignore", "pipe", "pipe"], env },
         );
         this.currentFfmpeg = ffmpeg;
         this.paused = this.startPaused;
@@ -1317,7 +1326,11 @@ class RoomCall {
             const sourceValue = filePath || streamUrl;
             // play_failed, not error: the bot drops (or retries) the track only for
             // this, not for unrelated worker errors.
-            const options = { start: command.start, paused: command.paused === true };
+            const options = {
+                start: command.start,
+                paused: command.paused === true,
+                guardProxy: typeof command.guard_proxy === "string" ? command.guard_proxy : null,
+            };
             void worker.enqueuePlay(sourceValue, command.title ?? null, filePath ? "file" : "url", options).catch((error) => {
                 worker.starting = false;
                 this.emit({

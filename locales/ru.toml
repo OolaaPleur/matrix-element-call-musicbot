@@ -161,6 +161,14 @@ loop_state_queue = "вся очередь"
 looping_queue = "🔁 (очередь по кругу)"
 left_call_alone_return = "ℹ️ Бот вышел из звонка: в нём больше никого не было. Если кто-то зайдёт в течение {minutes} мин, бот вернётся сам, иначе продолжить можно через `{prefix} join`."
 return_cancelled = "✅ Бот не будет возвращаться сам. Очередь сохранена, `{prefix} join` продолжит её."
+usage_radio = "❌ Использование: {prefix} radio <ссылка на поток>"
+radio_bad_url = "❌ Для радио нужна ссылка на поток (http или https)"
+radio_blocked = "❌ Этот адрес запрещён: он из частной или локальной сети"
+radio_unreachable = "❌ Не удалось открыть этот поток"
+radio_not_stream = "❌ По этой ссылке нет аудиопотока"
+seek_radio = "❌ Радио нельзя перемотать"
+usage_soundcloud = "❌ Использование: {prefix} soundcloud <запрос>"
+soundcloud_fallback = "ℹ️ С YouTube не получилось, беру с SoundCloud: {title}"
 help = """
 🎵 Команды  (префикс: {prefix})
 
@@ -171,6 +179,8 @@ help = """
 {prefix} leave (lv) — выйти из звонка
 {prefix} play (p) <ссылка или запрос> — добавить трек (бот сам зайдёт в звонок)
 {prefix} playnext (pn) <ссылка или запрос> — добавить трек следующим
+{prefix} soundcloud (sc) <запрос> — найти и включить с SoundCloud
+{prefix} radio <ссылка> — интернет-радио
 {prefix} search (sr) <запрос> — показать {results} результатов; потом {prefix} play <n> / {prefix} playnext <n>
 {prefix} queue (q) — очередь и когда начнётся каждый трек
 {prefix} remove (rm) <n> — убрать трек n из очереди
