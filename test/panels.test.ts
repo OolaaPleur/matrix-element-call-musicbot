@@ -143,8 +143,11 @@ describe("the cover", () => {
     r.thumbnail("/pic.png");
     await r.cmd(A, "join");
     await r.cmd(A, "play one_600");
-    await sleep(300);
-    await r.flush();
+    // The picture is fetched and scaled first; how long that takes depends on the machine.
+    for (let i = 0; i < 100 && !r.sent().some((c) => c["msgtype"] === "m.image"); i++) {
+      await sleep(100);
+      await r.flush();
+    }
     const image = r.sent().find((c) => c["msgtype"] === "m.image")!;
     assert.match(String(image["body"]), /Now playing: Artist - one_600/);
     assert.equal(image["filename"], "cover.jpg");

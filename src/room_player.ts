@@ -11,7 +11,7 @@ import type { CallHandle, PlayOptions, WorkerEvent } from "./call_worker.ts";
 import type { Config } from "./config.ts";
 import { isLocal } from "./library.ts";
 import { errText, makeLogger } from "./log.ts";
-import { savedTrack, type PendingLoad, type SavedRoom } from "./playback_state.ts";
+import { savedTrack, type SavedRoom } from "./playback_state.ts";
 import { detectSource, displayTitle, extractMetadata, type Track } from "./track_meta.ts";
 
 const log = makeLogger("room_player");
@@ -46,7 +46,6 @@ export interface AudioSettings {
 export interface Parked {
   position: number;
   personPaused: boolean;
-  pending: PendingLoad | null;
   /** may go back by itself when somebody joins, until `leftAt` + resume_when_back_minutes */
   wait: boolean;
   /** ms */
@@ -54,6 +53,11 @@ export interface Parked {
 }
 
 type SayOptions = { priority?: "critical" | "normal" | "noisy" };
+
+/** A queue entry for a source that is loaded later; `info`: what a playlist or saved queue knows of it. */
+export function waitingTrack(source: string, info: Track | undefined, batch: NonNullable<Track["batch"]>): Track {
+  return { ...info, title: info?.title || source, duration: info?.duration ?? null, source_url: source, unloaded: true, batch };
+}
 
 export class RoomPlayer {
   readonly bot: IntegratedBot;
@@ -66,10 +70,6 @@ export class RoomPlayer {
   private autoAdvanceTask: Task | null = null;
   private playbackTask: Task | null = null;
   private backgroundTask: Task | null = null;
-  /** Sources the background loader hasn't downloaded yet (shared with `shuffle`). */
-  pendingSources: string[] | null = null;
-  /** Title/duration of the not yet loaded playlist tracks, by source URL (for `queue`). */
-  pendingInfo = new Map<string, Track>();
   private prefetchTask: Task | null = null;
   currentTrackStartedAt: number | null = null;
   // Pause state: monotonic time and wall time when paused (null = playing)
@@ -85,8 +85,6 @@ export class RoomPlayer {
   joinError: { ok: false; key: string; values: Record<string, unknown> } | null = null;
   /** Offset in the track at which the current ffmpeg was started (seek, continue). */
   private startOffset = 0;
-  /** The source the background loader is downloading right now. */
-  private loadingSource: string | null = null;
   activePlay: ActivePlay | null = null;
   /** time of the last command for this room (see `idle`). */
   lastUsed = now();
@@ -99,7 +97,8 @@ export class RoomPlayer {
   parked: Parked | null = null;
   /** a join caused by somebody entering the call is running */
   returning = false;
-  private loading: { name: string; dedupe: boolean; label: string } | null = null;
+  /** by batch: tracks that could not be loaded, said once the batch is through */
+  private readonly loadFailures = new Map<string, number>();
   /** position when the worker was lost, for the replay on the new one */
   private interrupted: number | null = null;
 
@@ -221,18 +220,15 @@ export class RoomPlayer {
       } else if (parked && this.tracks.queue.length) {
         await this.advanceQueue({ forceNext: true });
       }
-      if (parked?.pending) {
-        const { name, sources, info, dedupe, label } = parked.pending;
-        this.startBackgroundLoad(name, sources, { dedupeExisting: dedupe, sourceLabel: label, info: new Map(info) });
-      }
+      this.ensureLoader();
     });
     this.bot.stateChanged();
     return true;
   }
 
-  /** `park`: keep the place (the track, position and what was still loading) for coming back. */
+  /** `park`: keep the place (the track, position and the whole queue) for coming back. Without it what
+   *  is not loaded yet is dropped. */
   async leave(o: { park?: boolean } = {}): Promise<void> {
-    const pending = o.park ? this.pendingLoad() : null;
     this.cancelAloneTimer();
     // The auto-advance timer would otherwise fire after the track's end,
     // pop the next track and post "not joined in this room call".
@@ -255,8 +251,9 @@ export class RoomPlayer {
       this.autoPaused = false;
       this.callOthers = null;
       this.parked = null;
-      if (o.park && (this.tracks.current || this.tracks.queue.length || pending)) {
-        this.parked = { position, personPaused, pending, wait: true, leftAt: Date.now() };
+      if (!o.park) this.tracks.queue = this.tracks.queue.filter((t) => !t.unloaded);
+      if (o.park && (this.tracks.current || this.tracks.queue.length)) {
+        this.parked = { position, personPaused, wait: true, leftAt: Date.now() };
         // Stream URLs expire: resolve the sources again when coming back.
         for (const track of this.tracks.tracks()) this.forgetStream(track);
       }
@@ -365,7 +362,8 @@ export class RoomPlayer {
   // ── queue info ────────────────────────────────────────────────────────────
 
   nextTrackTitle(): string | null {
-    return this.tracks.queue.length ? displayTitle(this.tracks.queue[0]) : null;
+    const next = this.tracks.queue[0];
+    return next && !next.unloaded ? displayTitle(next) : null;
   }
 
   currentTrackRemainingSeconds(): number | null {
@@ -686,29 +684,28 @@ export class RoomPlayer {
     return this.backgroundTask !== null && !this.backgroundTask.done;
   }
 
+  /** The sources waiting to be loaded, in queue order. */
+  get pendingSources(): string[] | null {
+    const sources = this.tracks.queue.filter((t) => t.unloaded).map((t) => t.source_url!);
+    return sources.length ? sources : null;
+  }
+
+  /** Stops the loading; what isn't loaded stays in the queue (`stop`, `load` and `leave` drop it). */
   cancelBackgroundLoad(): void {
     if (this.backgroundTask && !this.backgroundTask.done) {
       this.backgroundTask.cancel();
       log.info("Cancelled background queue loader");
     }
     this.backgroundTask = null;
-    this.loadingSource = null;
-    this.pendingSources = null;
-    this.pendingInfo = new Map();
     // The current track's file prefetch is left alone: play/load only add to the queue, and without
     // the file a loop replay or a failed stream would need a new download.
   }
 
-  startBackgroundLoad(name: string, sources: string[], o: { dedupeExisting: boolean; sourceLabel: string; info?: Map<string, Track> | undefined }): void {
-    this.loading = { name, dedupe: o.dedupeExisting, label: o.sourceLabel };
-    this.backgroundTask = new Task((signal) => this.loadRemainingTracks(name, sources, o, signal), "background loader");
-  }
-
-  /** What the background loader still has to do. */
-  private pendingLoad(): PendingLoad | null {
-    if (!this.backgroundLoadAlive() || !this.loading) return null;
-    const sources = [...(this.loadingSource ? [this.loadingSource] : []), ...(this.pendingSources ?? [])];
-    return sources.length ? { ...this.loading, sources, info: [...this.pendingInfo] } : null;
+  /** Load what waits unloaded, one ahead, as long as there is any. */
+  ensureLoader(): void {
+    // Waiting outside an empty call, nothing is loaded (and nothing may start to play).
+    if (this.parked || this.backgroundLoadAlive() || !this.tracks.queue.some((t) => t.unloaded)) return;
+    this.backgroundTask = new Task((signal) => this.loadWaiting(signal), "background loader");
   }
 
   /** True if `track` was playing from a stream URL and can still fall back to a file. */
@@ -860,48 +857,57 @@ export class RoomPlayer {
     this.tracks.addToQueue(result);
   }
 
-  private async loadRemainingTracks(
-    name: string, sources: string[],
-    o: { dedupeExisting: boolean; sourceLabel: string; info?: Map<string, Track> | undefined },
-    signal: AbortSignal,
-  ): Promise<void> {
-    if (!sources.length) return;
-    let failures = 0;
-    const pending = [...sources];
-    this.pendingSources = pending;
-    this.pendingInfo = new Map(o.info ?? []);
-
-    while (pending.length) {
-      // Wait until the queue has no pre-downloaded tracks before fetching next.
-      // The next source stays in `pending` meanwhile, so `queue` still lists it.
-      while (this.tracks.queue.length >= 1) await sleep(LOADER_POLL_MS, signal);
-      if (!pending.length) break;
-      const url = pending.shift() as string;
-      if (o.dedupeExisting && this.tracks.hasSource(url)) continue;
-
-      this.loadingSource = url;
-      const [ok, result] = await this.loadSource(url, this.pendingInfo.get(url), signal);
-      if (!ok) {
-        failures++;
+  private async loadWaiting(signal: AbortSignal): Promise<void> {
+    while (this.tracks.queue.some((t) => t.unloaded)) {
+      // Only the next one to play: a track loaded before that waits.
+      const track = this.tracks.queue[0]!;
+      if (!track.unloaded) {
+        await sleep(LOADER_POLL_MS, signal);
         continue;
       }
+      const batch = track.batch;
+      const [ok, result] = await this.loadSource(track.source_url!, track, signal);
       await this.playbackLock.run(async () => {
-        this.loadingSource = null;
-        if (o.dedupeExisting && this.tracks.hasSource(result.source_url)) return;
-        this.addDownloaded(result);
-        if (this.tracks.current === null) {
-          log.info("Background loader: playback was idle, starting the newly loaded track");
-          await this.advanceQueue({ forceNext: true });
+        // Removed, or loaded by a `jump`, in the meantime.
+        const index = this.tracks.queue.indexOf(track);
+        if (index < 0 || !track.unloaded) {
+          if (ok && !this.tracks.hasSource(result.source_url)) this.library.maybeDeleteTrackFile(TrackQueue.entry(result), "after_playback");
+          return;
         }
+        if (!ok) {
+          this.tracks.queue.splice(index, 1);
+          if (batch) this.loadFailures.set(`${batch.label}\n${batch.name}`, (this.loadFailures.get(`${batch.label}\n${batch.name}`) ?? 0) + 1);
+        } else if (batch?.dedupe && this.tracks.tracks().some((t) => t !== track && t.source_url === result.source_url)) {
+          this.tracks.queue.splice(index, 1);
+        } else {
+          TrackQueue.fill(track, result);
+          if (this.tracks.current === null && index === 0) {
+            log.info("Background loader: playback was idle, starting the newly loaded track");
+            await this.advanceQueue({ forceNext: true });
+          }
+        }
+        this.reportLoadFailures(batch);
         this.bot.stateChanged();
       }, signal);
     }
+    // At once, not when the task settles: an `ensureLoader` right now must start a new one.
+    this.backgroundTask = null;
+  }
 
-    if (this.pendingSources === pending) {
-      this.pendingSources = null;
-      this.pendingInfo = new Map();
-    }
-    if (failures) this.say("failed_load_from", { failures, source_label: o.sourceLabel, collection_name: name });
+  private reportLoadFailures(batch: Track["batch"]): void {
+    if (!batch || this.tracks.queue.some((t) => t.batch?.name === batch.name && t.batch.label === batch.label)) return;
+    const key = `${batch.label}\n${batch.name}`;
+    const failures = this.loadFailures.get(key);
+    this.loadFailures.delete(key);
+    if (failures) this.say("failed_load_from", { failures, source_label: batch.label, collection_name: batch.name });
+  }
+
+  /** Load one waiting track out of turn (`jump`). The loader's own result for it is then dropped. */
+  async loadNow(track: Track): Promise<Result<null>> {
+    const [ok, result] = await this.loadSource(track.source_url!, track);
+    if (!ok) return [false, result];
+    if (track.unloaded) TrackQueue.fill(track, result);
+    return [true, null];
   }
 
   // ── leaving an empty call ─────────────────────────────────────────────────
@@ -1078,12 +1084,21 @@ export class RoomPlayer {
 
     // `loop queue`: a finished or skipped track goes to the end (a failed one is dropped).
     if (previous && this.tracks.loopQueue && !o.drop) this.requeue(previous);
-    let next = o.forceNext ? this.tracks.getNext() : this.tracks.getCurrentOrNext();
+    // The next one is still being loaded: nothing plays until the loader brings it.
+    const waiting = (): boolean => Boolean(this.tracks.queue[0]?.unloaded) && (Boolean(o.forceNext) || !(this.tracks.loopMode && previous));
+    let next: Track | null;
+    if (waiting()) {
+      next = this.tracks.current = null;
+      this.ensureLoader();
+    } else next = o.forceNext ? this.tracks.getNext() : this.tracks.getCurrentOrNext();
     // Files of the music folder that are gone are passed over, with one message.
     const gone: Track[] = [];
     while (next && isLocal(next.source_url) && !(await this.attachLocal(next))) {
       gone.push(next);
-      next = this.tracks.getNext();
+      if (waiting()) {
+        next = this.tracks.current = null;
+        this.ensureLoader();
+      } else next = this.tracks.getNext();
     }
     this.sayGone(gone);
     if (previous && previous !== next) {
@@ -1135,20 +1150,11 @@ export class RoomPlayer {
     this.armAutoAdvance(next.duration, generation, source);
   }
 
-  /** Put a played track behind everything upcoming (queue loop). While a playlist is still loading,
-   *  "behind" is the end of its not-yet-loaded sources. */
+  /** Put a played track behind everything upcoming (queue loop). */
   private requeue(track: Track): void {
     delete track.stream_file_retry_done;
     delete track.active_source;
-    const url = track.source_url;
-    if (url && this.pendingSources && this.backgroundLoadAlive()) {
-      this.pendingSources.push(url);
-      this.pendingInfo.set(url, {
-        title: track.title, duration: track.duration ?? null, source_url: url, ...(track.radio ? { radio: track.radio } : {}),
-      });
-    } else {
-      this.tracks.queue.push(track);
-    }
+    this.tracks.queue.push(track);
   }
 
   // ── saved state ───────────────────────────────────────────────────────────
@@ -1156,14 +1162,13 @@ export class RoomPlayer {
   /** What to keep in data/playback_state.json, or null if there is nothing to continue. */
   savedState(): Omit<SavedRoom, "controlRooms"> | null {
     const parked = this.parked;
-    const pending = parked ? parked.pending : this.pendingLoad();
-    if (!this.tracks.current && !this.tracks.queue.length && !pending) return null;
+    if (!this.tracks.current && !this.tracks.queue.length) return null;
     const personPaused = parked ? parked.personPaused : this.pausedAt !== null && !this.autoPaused;
     return {
       current: this.tracks.current ? savedTrack(this.tracks.current) : null,
       position: parked ? parked.position : this.position(),
       queue: this.tracks.queue.map(savedTrack),
-      pending,
+      pending: null,
       loop: this.tracks.loopMode ? "track" : this.tracks.loopQueue ? "queue" : "off",
       pausedBy: personPaused ? "person" : this.autoPaused ? "auto" : null,
       at: parked ? parked.leftAt : Date.now(),
@@ -1175,11 +1180,16 @@ export class RoomPlayer {
   restore(saved: SavedRoom, fresh: boolean): void {
     this.tracks.current = saved.current;
     this.tracks.queue = [...saved.queue];
+    // A state of 2.1 kept what was still loading apart.
+    if (saved.pending) {
+      const info = new Map(saved.pending.info);
+      const { name, label, dedupe } = saved.pending;
+      for (const source of saved.pending.sources) this.tracks.queue.push(waitingTrack(source, info.get(source), { name, label, dedupe }));
+    }
     this.tracks.loopMode = saved.loop === "track";
     this.tracks.loopQueue = saved.loop === "queue";
     this.parked = {
-      position: saved.position, personPaused: saved.pausedBy === "person", pending: saved.pending,
-      wait: saved.wait && fresh, leftAt: saved.at,
+      position: saved.position, personPaused: saved.pausedBy === "person", wait: saved.wait && fresh, leftAt: saved.at,
     };
   }
 
@@ -1235,14 +1245,12 @@ export class RoomPlayer {
   /** Drop everything upcoming, also what isn't loaded yet; the current track plays on. Caller holds
    *  playbackLock. Returns how many tracks were dropped. */
   clearUpcoming(): number {
-    const pending = this.backgroundLoadAlive() ? (this.pendingSources?.length ?? 0) + (this.loadingSource ? 1 : 0) : 0;
     const dropped = [...this.tracks.queue];
-    const parked = this.parked?.pending?.sources.length ?? 0;
-    if (this.parked) this.parked.pending = null;
     this.cancelBackgroundLoad();
+    this.loadFailures.clear();
     this.tracks.clearQueue();
     for (const track of dropped) this.library.maybeDeleteTrackFile(track, "after_playback");
-    return dropped.length + pending + parked;
+    return dropped.length;
   }
 
   /** Stop the current track as a skip does, without starting anything. */
@@ -1297,8 +1305,6 @@ export class RoomPlayer {
     if (!url) return;
     const queued = this.tracks.queue.findIndex((t) => t.source_url === url);
     if (queued >= 0) this.tracks.queue.splice(queued, 1);
-    const pending = this.pendingSources?.indexOf(url) ?? -1;
-    if (pending >= 0) this.pendingSources!.splice(pending, 1);
   }
 
   /** Skip the current track. Caller holds playbackLock. */

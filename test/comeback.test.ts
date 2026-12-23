@@ -208,7 +208,7 @@ describe("everyone left", () => {
     others(r, 0);
     await sleep(700);
     const p = r.player(A);
-    assert.deepEqual(p.parked!.pending!.sources.map((s) => s.slice(-7)), ["p3_6000", "p4_6000"]);
+    assert.deepEqual(p.pendingSources!.map((s) => s.slice(-7)), ["p3_6000", "p4_6000"]);
     joins(r, ALICE);
     await sleep(800);
     for (const want of ["p2_6000", "p3_6000", "p4_6000"]) {

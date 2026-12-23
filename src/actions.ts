@@ -7,7 +7,7 @@ import type { IntegratedBot, Priority } from "./bot.ts";
 import { LOCAL, cleanText, isLocal, type Hit } from "./library.ts";
 import { makeLogger } from "./log.ts";
 import { isDict } from "./pycompat.ts";
-import { now, type RoomPlayer } from "./room_player.ts";
+import { now, waitingTrack, type RoomPlayer } from "./room_player.ts";
 import type { SavedTrack } from "./saved_queues.ts";
 import { SpotifyError, isSpotifyLink, resolveSpotify } from "./spotify.ts";
 import { displayTitle, type Track } from "./track_meta.ts";
@@ -130,8 +130,6 @@ export class Actions {
     const refused = await this.overLimit(player);
     if (refused) return refused;
     const result = await player.playRequestLock.run(async (): Promise<ActionResult<Played>> => {
-      player.cancelBackgroundLoad();
-
       let playlist: { title: string | null; entries: string[]; info?: Map<string, Track> | undefined } | null = null;
       // What was typed as words may fall back to SoundCloud; a link is never replaced.
       const query = !o.single && !isSpotifyLink(args) && !AudioQueue.looksLikeUrl(AudioQueue.normalizeMediaUrl(args)) ? args : null;
@@ -205,7 +203,6 @@ export class Actions {
     const refused = await this.overLimit(player);
     if (refused) return refused;
     const result = await player.playRequestLock.run(async (): Promise<ActionResult<Played>> => {
-      player.cancelBackgroundLoad();
       const [found, source] = await this.bot.library.radioSource(url);
       if (!found) return this.downloadFailed(source);
       return (await this.enter(player)) ?? this.enqueue(player, source, false);
@@ -242,6 +239,8 @@ export class Actions {
         const before = player.tracks.queue.length;
         for (const source of sources) player.addDownloaded(source);
         if (front) player.tracks.queue.unshift(...player.tracks.queue.splice(before));
+        // The one whose turn it is may still be loading: then these wait behind it.
+        idle = idle && !player.tracks.queue[0]!.unloaded;
         if (idle) await player.advanceQueue({ forceNext: true });
       });
       return ok({
@@ -268,8 +267,9 @@ export class Actions {
       const hadCurrent = player.tracks.current !== null || player.worker.state === "playing";
       player.addDownloaded(result);
       const queue = player.tracks.queue;
-      if (front && hadCurrent) queue.unshift(queue.pop() as Track);
-      if (!hadCurrent) return null;
+      if (front) queue.unshift(queue.pop() as Track);
+      // Nothing plays: start, unless the one whose turn it is is still being loaded.
+      if (!hadCurrent && !queue[0]!.unloaded) return null;
       const added = queue[front ? 0 : queue.length - 1] as Track;
       const position = front ? 1 : queue.length;
 
@@ -309,16 +309,16 @@ export class Actions {
     const [first, firstIndex, failures] = await player.downloadFirstAvailableSource(sources);
     if (!first) return fail("could_not_load_any", { name });
 
+    // All of them at the end, in one go: what is added later comes after the whole playlist.
+    const remaining = sources.filter((_s, i) => i !== firstIndex);
     await player.playbackLock.run(async () => {
       const hadCurrent = player.tracks.current !== null || player.worker.state === "playing";
       player.addDownloaded(first);
-      if (!hadCurrent) await player.advanceQueue({ forceNext: true });
+      const batch = { name, label: "playlist", dedupe: true };
+      for (const source of remaining) player.tracks.queue.push(waitingTrack(source, playlist.info?.get(source), batch));
+      if (!hadCurrent && !player.tracks.queue[0]!.unloaded) await player.advanceQueue({ forceNext: true });
     });
-
-    const remaining = sources.filter((_s, i) => i !== firstIndex);
-    if (remaining.length) {
-      player.startBackgroundLoad(name, remaining, { dedupeExisting: true, sourceLabel: "playlist", info: playlist.info });
-    }
+    player.ensureLoader();
     return ok({ kind: "playlist", name, count: 1 + remaining.length, skippedExisting, overLimit, limit: max, failures });
   }
 
@@ -356,7 +356,14 @@ export class Actions {
   async jump(callRoom: string, position: number): Promise<ActionResult> {
     const player = this.joined(callRoom, "jump");
     if ("ok" in player) return player;
-    const found = await player.playbackLock.run(() => player.jump(position));
+    const target = player.tracks.queue[position - 1];
+    if (!target) return fail("no_track_at_position", { position });
+    // Not loaded yet: the current track plays on until it is, and stays if it can't be.
+    if (target.unloaded) {
+      const [loaded, why] = await player.loadNow(target);
+      if (!loaded) return this.downloadFailed(why);
+    }
+    const found = await player.playbackLock.run(() => player.jump(player.tracks.queue.indexOf(target) + 1));
     this.bot.stateChanged();
     return found ? done : fail("no_track_at_position", { position });
   }
@@ -374,24 +381,10 @@ export class Actions {
   async shuffle(callRoom: string): Promise<ActionResult<{ count: number }>> {
     const player = this.bot.playerOf(callRoom);
     const total = await player.playbackLock.run(() => {
-      const pending = player.pendingSources;
-      const queue = player.tracks.queue;
-      if (pending !== null && player.backgroundLoadAlive()) {
-        const pool = [...pending];
-        const keep: Track[] = [];
-        for (const item of queue) {
-          // Radio stays as it is: a source in the pool would be downloaded.
-          if (item.source_url && !item.radio && !isLocal(item.source_url)) pool.push(item.source_url);
-          else keep.push(item);
-        }
-        shuffle(pool);
-        queue.splice(0, queue.length, ...keep);
-        pending.splice(0, pending.length, ...pool);
-        return pool.length + keep.length;
-      }
-      shuffle(queue);
-      return queue.length;
+      shuffle(player.tracks.queue);
+      return player.tracks.queue.length;
     });
+    player.ensureLoader();
     this.bot.stateChanged();
     return total < 2 ? fail("nothing_shuffle_fewer_than") : ok({ count: total });
   }
@@ -413,7 +406,8 @@ export class Actions {
     if (at - player.lastSkipAt < this.bot.config.SKIP_COOLDOWN_SECONDS) return fail("skip_already_progress");
     let empty = false, stillLoading = false;
     await player.playbackLock.run(async () => {
-      if (!player.tracks.current && !player.tracks.queue.length) {
+      // Nothing plays and the next one is still loading: there is nothing to skip.
+      if (!player.tracks.current && (!player.tracks.queue.length || player.tracks.queue[0]!.unloaded)) {
         empty = true;
         stillLoading = player.backgroundLoadAlive();
       } else {
@@ -555,7 +549,6 @@ export class Actions {
       if (tracks === null) return fail("saved_queue_not_found", { name });
       if (!tracks.length) return fail("saved_queue_empty", { name });
 
-      if (player.parked) player.parked.pending = null; // replaced by this queue
       const failure = await this.enter(player);
       if (failure) return failure;
       player.cancelBackgroundLoad();
@@ -575,6 +568,7 @@ export class Actions {
       const [first, firstIndex, downloadFailures] = await player.downloadFirstAvailableSource(sources, radio);
       failures += downloadFailures;
       if (!first) return fail("could_not_load_any", { name });
+      const remaining = sources.filter((_s, i) => i !== firstIndex);
 
       await player.playbackLock.run(async () => {
         // The track being replaced was stopped, not played to the end.
@@ -588,13 +582,11 @@ export class Actions {
         player.tracks.current = null;
         for (const track of prior) this.bot.library.maybeDeleteTrackFile(track, "after_playback");
         player.addDownloaded(first);
+        const batch = { name, label: "saved queue", dedupe: false };
+        for (const source of remaining) player.tracks.queue.push(waitingTrack(source, radio.get(source), batch));
         await player.advanceQueue({ forceNext: true });
       });
-
-      const remaining = sources.filter((_s, i) => i !== firstIndex);
-      if (remaining.length) {
-        player.startBackgroundLoad(name, remaining, { dedupeExisting: false, sourceLabel: "saved queue", info: radio });
-      }
+      player.ensureLoader();
       return ok({ remaining: remaining.length, failures });
     });
     this.bot.stateChanged();

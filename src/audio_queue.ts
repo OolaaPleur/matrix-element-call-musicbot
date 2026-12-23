@@ -873,8 +873,8 @@ export class TrackQueue {
     return [...(this.current ? [this.current] : []), ...this.queue];
   }
 
-  addToQueue(t: Downloaded): void {
-    const entry: Track = {
+  static entry(t: Downloaded): Track {
+    return {
       ...(t.thumbnail ? { thumbnail: t.thumbnail } : {}),
       ...(t.radio ? { radio: t.radio, stream_url: t.stream_url ?? null } : { file: t.file }),
       title: t.title || basename(t.file),
@@ -887,8 +887,19 @@ export class TrackQueue {
       channel: t.channel,
       uploader: t.uploader,
     };
+  }
+
+  addToQueue(t: Downloaded): void {
+    const entry = TrackQueue.entry(t);
     this.queue.push(entry);
     log.info(`Added to queue: ${entry.title}${entry.duration != null ? ` (duration: ${entry.duration.toFixed(2)}s)` : ""}`);
+  }
+
+  /** A track that waited unloaded has been loaded: the same object, so it keeps its place and identity. */
+  static fill(track: Track, loaded: Downloaded): void {
+    delete track.unloaded;
+    delete track.batch;
+    Object.assign(track, TrackQueue.entry(loaded));
   }
 
   getNext(): Track | null {

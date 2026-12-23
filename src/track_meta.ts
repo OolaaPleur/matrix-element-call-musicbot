@@ -21,6 +21,10 @@ export interface Track {
   /** an endless stream: no duration, no file, no scrobbling. `stream` = a radio URL, `live` = a
    *  broadcast resolved by yt-dlp. */
   radio?: "stream" | "live";
+  /** waits in the queue but is not loaded yet (a playlist, a saved queue): only source and what is known */
+  unloaded?: true;
+  /** what it came with: for the duplicate check once loaded, and to report failures */
+  batch?: { name: string; label: string; dedupe: boolean };
 }
 
 export function detectSource(url: string): "youtube_music" | "youtube" | "other" {

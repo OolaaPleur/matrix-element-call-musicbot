@@ -239,6 +239,7 @@ The ones you need most:
 - `!m play` (`p`) `<url-or-query>` — add track and auto-join call if needed
   - Spotify links (tracks, albums, playlists, artists; first 100 tracks, no podcasts) are looked up on YouTube by artist + title
 - `!m playnext` (`pn`, `next`) `<url-or-query>` — add a single track to the front of the queue
+  - Adding something while a playlist is still loading keeps the rest of it: a track goes after everything that waits, `playnext` right after the current one
 - `!m soundcloud` (`sc`) `<query>` — play the first SoundCloud result that is available in full
 - `!m file` `[next] <words>` — add a track or folder of [your own music](#your-own-music); `!m file <n>` picks from the list
 - `!m files` `[folder words] [page]` — list the music folder

@@ -78,7 +78,11 @@ function asPython(text: string): string {
   return out;
 }
 
-const withoutProgress = (text: string): string => text.split("\n").filter((line) => !PROGRESS_LINE.test(line)).join("\n");
+// ... and the numbers `queue` gives the tracks not loaded yet (bullets in Python): they are those lines
+// that have a number but no "(in ...)".
+const NUMBERED_WAITING = /^\d+\. (?!.*\((in|через) [^)]*\)$)/;
+const withoutProgress = (text: string): string => text.split("\n").filter((line) => !PROGRESS_LINE.test(line))
+  .map((line) => (text.startsWith("🎵 Queue") || text.startsWith("🎵 Очередь") ? line.replace(NUMBERED_WAITING, "• ") : line)).join("\n");
 
 describe("parity with the Python bot", { skip: HAVE_PY ? false : "no Python environment for the old bot" }, () => {
   let pyDir = "";
@@ -213,7 +217,7 @@ describe("parity with the Python bot", { skip: HAVE_PY ? false : "no Python envi
     const scrub = (text: string, dir: string): string => text.replaceAll(dir, "<dir>")
       .replace(/\b\d{1,2}(:\d\d){1,2}\b/g, "<time>").replace(/^Tool versions: .*$/m, "Tool versions: <v>")
       .replace(/^Startup checks: .*$/m, "Startup checks: <c>");
-    const mine = sent.map(([r, t]) => [r, scrub(t!.startsWith("🎵 ") || t!.startsWith("⚙️ ") ? asPython(t!) : withoutProgress(t!), tsRun)]);
+    const mine = sent.map(([r, t]) => [r, scrub(t!.startsWith("🎵 ") || t!.startsWith("⚙️ ") ? withoutProgress(asPython(t!)) : withoutProgress(t!), tsRun)]);
     const py_ = (theirs.sent as string[][]).map(([r, t]) => [r, scrub(t!, pyRun)]);
     // Python sends the "searching"/"downloading" progress notes from tasks of their own, so their place
     // among the other replies of one command is not fixed there

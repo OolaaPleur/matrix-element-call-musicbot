@@ -35,7 +35,7 @@ const FILES_PAGE = 10;
 const EMIT_YIELD_MAX_MS = 15_000; // scrobbler events wait at most this long for chat replies
 const EMIT_SEND_TIMEOUT_MS = 120_000;
 const EMIT_DRAIN_MS = 10_000; // on shutdown
-const QUEUE_PENDING_SHOWN = 10; // not yet loaded playlist tracks listed by `queue`
+const QUEUE_PENDING_SHOWN = 10; // not yet loaded tracks listed by `queue`
 const DECRYPT_RETRY_SECONDS = [3, 8, 20, 60];
 const WATCHDOG_MS = 4000;
 const STATE_SAVE_MS = 15_000; // the position of what is playing, in data/playback_state.json
@@ -1081,7 +1081,7 @@ export class IntegratedBot {
           `Heartbeat pong: ${pong}`,
           `Restart attempts: ${w.restartAttempts}/${w.maxRestartAttempts}`,
           `Stop timeouts: ${w.consecutiveStopTimeouts}/${w.stopTimeoutRestartThreshold}`,
-          `Queue size: ${player.tracks.queue.length}`,
+          `Queue size: ${player.tracks.queue.filter((x) => !x.unloaded).length}`,
           callLines,
           `Startup checks: ${this.startupWarnings.length ? `${this.startupWarnings.length} warning(s)` : "ok"}`,
         ];
@@ -1236,7 +1236,7 @@ export class IntegratedBot {
         const lines = [
           t("status_online"),
           t("status_worker", { state: player.worker.state }),
-          t("status_queue", { count: player.tracks.queue.length }),
+          t("status_queue", { count: player.tracks.queue.filter((x) => !x.unloaded).length }),
           t("status_loop", { state: player.tracks.loopQueue ? t("loop_state_queue") : onoff(player.tracks.loopMode) }),
           t("status_timer", { state: t(player.autoAdvanceActive() ? "active" : "inactive") }),
           t("status_preroll", { seconds: this.library.prerollSilence }),
@@ -1352,8 +1352,11 @@ export class IntegratedBot {
     if (!queue.length && !current && !player.backgroundLoadAlive()) {
       return { text: t("queue_empty"), page: 0, pages: 1 };
     }
-    const size = this.config.REACTION_BUTTONS ? QUEUE_PAGE : Math.max(1, queue.length);
-    const pages = Math.max(1, Math.ceil(queue.length / size));
+    // What isn't loaded yet at the end of the queue is listed apart, below.
+    let listed = queue.length;
+    while (listed && queue[listed - 1]!.unloaded) listed--;
+    const size = this.config.REACTION_BUTTONS ? QUEUE_PAGE : Math.max(1, listed);
+    const pages = Math.max(1, Math.ceil(listed / size));
     const page = Math.min(Math.max(0, wanted), pages - 1);
     const lines = [t("queue_header"), ""];
     let known = true, eta = 0;
@@ -1364,13 +1367,13 @@ export class IntegratedBot {
       if (remaining === null) known = false;
       else eta = remaining;
     }
-    queue.forEach((item, i) => {
+    queue.slice(0, listed).forEach((item, i) => {
       const label = t("eta_in", { eta: formatDuration(known ? eta : null) });
       if (i >= page * size && i < (page + 1) * size) lines.push(`${formatTrackLine(`${i + 1}. `, item)} (${label})`);
       if (known && item.duration !== null && item.duration !== undefined) eta += item.duration;
       else known = false;
     });
-    let total = sumKnownDurations(player.tracks.tracks());
+    let total = sumKnownDurations([...(current ? [current] : []), ...queue.slice(0, listed)]);
     if (total !== null && current) {
       const remaining = player.currentTrackRemainingSeconds();
       if (current.duration === null || current.duration === undefined || remaining === null) total = null;
@@ -1379,15 +1382,11 @@ export class IntegratedBot {
     lines.push("", t("queue_total", { total: formatDuration(total) }));
     if (pages > 1) lines.push(t("queue_page", { page: page + 1, pages }));
 
-    // Also what waits for the bot to come back.
-    const pending = player.parked?.pending?.sources ?? (player.backgroundLoadAlive() ? player.pendingSources : null);
-    const info = player.parked?.pending ? new Map(player.parked.pending.info) : player.pendingInfo;
-    if (pending?.length) {
-      lines.push("", t("queue_pending_header", { count: pending.length }));
-      for (const source of pending.slice(0, QUEUE_PENDING_SHOWN)) {
-        lines.push(formatTrackLine("• ", info.get(source) ?? { title: source }));
-      }
-      if (pending.length > QUEUE_PENDING_SHOWN) lines.push(t("queue_pending_more", { count: pending.length - QUEUE_PENDING_SHOWN }));
+    const waiting = queue.slice(listed);
+    if (waiting.length) {
+      lines.push("", t("queue_pending_header", { count: waiting.length }));
+      waiting.slice(0, QUEUE_PENDING_SHOWN).forEach((item, i) => lines.push(formatTrackLine(`${listed + i + 1}. `, item)));
+      if (waiting.length > QUEUE_PENDING_SHOWN) lines.push(t("queue_pending_more", { count: waiting.length - QUEUE_PENDING_SHOWN }));
     }
     return { text: lines.join("\n"), page, pages };
   }
