@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CancelledError, Mutex, Task, settledWithin, sleep, withTimeout, WorkQueue } from "./aio.ts";
-import { AudioQueue, which, type Downloaded } from "./audio_queue.ts";
+import { Actions, type ActionResult, type Failure, type Notice, type Played } from "./actions.ts";
+import { AudioQueue, which } from "./audio_queue.ts";
 import { CallWorkerHost, type CallHandle } from "./call_worker.ts";
 import { DATA_DIR, ROOT, defaultsText, fromRoot, type Config } from "./config.ts";
 import { Translations } from "./i18n.ts";
@@ -13,8 +14,7 @@ import type { MatrixPort, RawEvent, RoomEventMeta } from "./matrix.ts";
 import { codePointCompare, isDict, jsonAscii, pyFixed, pyRound, setOwn } from "./pycompat.ts";
 import { loadNowPlaying, loadState, saveState, type SavedRoom } from "./playback_state.ts";
 import { RoomPlayer, now, type AudioSettings } from "./room_player.ts";
-import { SavedQueueStore, type SavedTrack } from "./saved_queues.ts";
-import { SpotifyError, isSpotifyLink, resolveSpotify } from "./spotify.ts";
+import { SavedQueueStore } from "./saved_queues.ts";
 import { displayTitle, type Track } from "./track_meta.ts";
 import { YtDlp } from "./ytdlp.ts";
 import { DIGITS, NEXT, PAUSE, PREVIOUS, Panels, REMOVE, SKIP, plainEmoji, type Post } from "./panels.ts";
@@ -133,13 +133,6 @@ function splitOnce(text: string): string[] {
   return m[2] ? [m[1] as string, m[2]] : [m[1] as string];
 }
 
-function shuffle<T>(items: T[]): void {
-  for (let i = items.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [items[i], items[j]] = [items[j] as T, items[i] as T];
-  }
-}
-
 export interface BotOptions {
   dataDir?: string;
   /** where call_worker/ is (tests use a fake one) */
@@ -158,6 +151,8 @@ export class IntegratedBot {
   readonly workerHost: CallWorkerHost;
   /** messages with covers and buttons */
   readonly panels: Panels;
+  /** what commands (and later the web page) do to a call */
+  readonly actions: Actions;
   private savedRooms = new Map<string, SavedRoom>();
   /** ffmpeg's way out for radio: public addresses only */
   readonly guard = new GuardProxy();
@@ -210,6 +205,7 @@ export class IntegratedBot {
     this.dataDir = o.dataDir ?? DATA_DIR;
     this.decryptRetrySeconds = o.decryptRetrySeconds ?? DECRYPT_RETRY_SECONDS;
     this.panels = new Panels(this);
+    this.actions = new Actions(this);
     this.ytdlp = new YtDlp(this.dataDir, { autoUpdate: config.YTDLP_AUTO_UPDATE, proxy: config.PROXY });
     this.library = new AudioQueue(config.AUDIO_DIR, {
       autoAdvanceBuffer: config.AUTO_ADVANCE_BUFFER,
@@ -351,14 +347,7 @@ export class IntegratedBot {
 
   /** ❌ under "added to queue": exactly that track, if it still waits. */
   private async removeAdded(post: Post): Promise<void> {
-    const player = this.player(post.roomId);
-    const removed = await player.playbackLock.run(() => {
-      const index = player.tracks.queue.indexOf(post.track!);
-      if (index < 0) return false;
-      player.tracks.queue.splice(index, 1);
-      this.library.maybeDeleteTrackFile(post.track!, "after_playback");
-      return true;
-    });
+    const removed = (await this.actions.remove(this.callRoomFor(post.roomId), post.track!)).ok;
     // Pressed twice at once: the second finds it retired.
     if (post.retired) return;
     this.panels.retire(post);
@@ -406,7 +395,7 @@ export class IntegratedBot {
   }
 
   /** May the bot still go back to this room's call by itself? */
-  private awaiting(player: RoomPlayer): boolean {
+  awaiting(player: RoomPlayer): boolean {
     const parked = player.parked;
     return Boolean(parked?.wait && Date.now() <= parked.leftAt + this.config.RESUME_WHEN_BACK_MINUTES * 60_000);
   }
@@ -778,7 +767,7 @@ export class IntegratedBot {
   }
 
   /** The call a command from `roomId` controls: its own, or the one `join <room>` started. */
-  private callRoomFor(roomId: string): string {
+  callRoomFor(roomId: string): string {
     const target = this.controlRooms.get(roomId);
     const bound = target ? this.players.get(target) : undefined;
     if (target && bound && (bound.wantsCall || this.awaiting(bound))) return target;
@@ -786,7 +775,7 @@ export class IntegratedBot {
     return roomId;
   }
 
-  private playerOf(callRoom: string): RoomPlayer {
+  playerOf(callRoom: string): RoomPlayer {
     let player = this.players.get(callRoom);
     if (!player) this.players.set(callRoom, (player = new RoomPlayer(this, callRoom, this.newWorker(callRoom))));
     player.lastUsed = now();
@@ -827,11 +816,23 @@ export class IntegratedBot {
   }
 
   /** Join `player`'s call unless the bot is already in `max_calls` other calls. The refusal goes to
-   *  `replyRoom` (default: the player's room). */
-  async joinCall(player: RoomPlayer, o: { announceIfAlreadyJoined?: boolean; replyRoom?: string; quiet?: boolean } = {}): Promise<boolean> {
+   *  `refused`, or as a message to the player's room. */
+  async joinCall(
+    player: RoomPlayer,
+    o: { announceIfAlreadyJoined?: boolean; refused?: (values: Record<string, unknown>) => void; quiet?: boolean } = {},
+  ): Promise<boolean> {
     if (player.inCall) return player.join(o.announceIfAlreadyJoined);
     const refused = await this.joinLock.run(async () => {
-      if (o.quiet ? this.atCallLimit(player) : await this.refuseAtCallLimit(player, o.replyRoom)) return true;
+      if (o.quiet) {
+        if (this.atCallLimit(player)) return true;
+      } else {
+        const values = await this.callLimitRefusal(player);
+        if (values) {
+          if (o.refused) o.refused(values);
+          else player.say("call_limit_reached", values);
+          return true;
+        }
+      }
       // Counts towards the limit from here on, before the worker is up.
       player.worker.reserve(player.roomId);
       return false;
@@ -843,16 +844,14 @@ export class IntegratedBot {
     return !player.wantsCall && this.activeCalls().filter((p) => p !== player).length >= this.maxCalls;
   }
 
-  /** True (and a message) if `player` isn't in a call and the bot is in `max_calls` others. */
-  private async refuseAtCallLimit(player: RoomPlayer, replyRoom?: string): Promise<boolean> {
-    if (player.wantsCall) return false;
+  /** The values of `call_limit_reached` if `player` isn't in a call and the bot is in `max_calls` others. */
+  async callLimitRefusal(player: RoomPlayer): Promise<Record<string, unknown> | null> {
+    if (player.wantsCall) return null;
     const busy = this.activeCalls().filter((p) => p !== player);
-    if (busy.length < this.maxCalls) return false;
-    const to = replyRoom || player.roomId;
+    if (busy.length < this.maxCalls) return null;
     const rooms: string[] = [];
     for (const p of busy) rooms.push(await this.roomLabel(p.roomId));
-    this.sendMessage(to, this.t(to, "call_limit_reached", { count: this.maxCalls, rooms: rooms.join(", "), prefix: this.prefix }));
-    return true;
+    return { count: this.maxCalls, rooms: rooms.join(", "), prefix: this.prefix };
   }
 
   private async roomLabel(roomId: string): Promise<string> {
@@ -863,14 +862,6 @@ export class IntegratedBot {
       log.debug(`room name of ${roomId}: ${errText(e)}`);
     }
     return name && name !== roomId ? `${name} (${roomId})` : roomId;
-  }
-
-  /** The player of this room's call, or null (and a hint) if the bot isn't in it. */
-  private requireJoined(roomId: string, commandName: string): RoomPlayer | null {
-    const player = this.players.get(this.callRoomFor(roomId));
-    if (player?.worker.running) return player;
-    this.sendMessage(roomId, this.t(roomId, "join_call_first_with", { prefix: this.prefix, command_name: commandName }));
-    return null;
   }
 
   // ── commands ──────────────────────────────────────────────────────────────
@@ -885,12 +876,7 @@ export class IntegratedBot {
       this.sendMessage(roomId, this.t(roomId, "unknown_command_help", { prefix: this.prefix }));
       return;
     }
-    if (command === "load" || command === "clear") {
-      // Replaces or empties the queue: one at a time with `play` (which takes this lock itself).
-      await this.player(roomId).playRequestLock.run(() => this.command(roomId, command, args));
-    } else {
-      await this.command(roomId, command, args);
-    }
+    await this.command(roomId, command, args);
     this.stateChanged();
   }
 
@@ -917,27 +903,23 @@ export class IntegratedBot {
           const player = this.playerOf(target);
           if (player.inCall) reply("already_joined_call", { target });
           else if (!player.worker.available) reply("call_worker_missing");
-          else if (await this.joinCall(player, { replyRoom: room })) {
+          else {
+            const result = await this.actions.join(target);
+            if (!result.ok) return this.sayFailure(room, result);
             this.controlRooms.set(room, target);
             reply("joined_call_in", { target });
           }
-          // A failed join was reported already (call limit here, worker error there).
         } else {
-          await this.joinCall(this.player(room), { announceIfAlreadyJoined: true });
+          const result = await this.actions.join(this.callRoomFor(room), { announceIfAlreadyJoined: true });
+          if (!result.ok) return this.sayFailure(room, result);
         }
         return;
       }
       case "leave": {
-        const player = this.players.get(this.callRoomFor(room));
-        if (!player?.wantsCall) {
-          // Left an empty call and would come back: a person's `leave` ends that.
-          if (!player || !this.awaiting(player)) return reply("not_currently_call");
-          player.parked!.wait = false;
-          this.controlRooms.delete(room);
-          return reply("return_cancelled", { prefix });
-        }
-        await player.leave();
+        const result = await this.actions.leave(this.callRoomFor(room));
+        if (!result.ok) return this.sayFailure(room, result);
         this.controlRooms.delete(room);
+        if (result.data.returnCancelled) return reply("return_cancelled", { prefix });
         reply("left_element_call");
         return;
       }
@@ -962,9 +944,9 @@ export class IntegratedBot {
       }
       case "search": {
         if (!args) return reply("usage_search_query", { prefix });
-        const [ok, results] = await this.library.search(args, SEARCH_RESULTS);
-        if (!ok) return reply("search_failed", { results });
-        if (!results.length) return reply("no_results_found");
+        const found = await this.actions.search(args, SEARCH_RESULTS);
+        if (!found.ok) return this.sayFailure(room, found);
+        const results = found.data;
         this.searchResults.set(room, { at: now(), urls: results.map((r) => r.url) });
         const lines = [`🔎 ${args}`, ""];
         results.forEach((r, i) => {
@@ -981,28 +963,20 @@ export class IntegratedBot {
       case "remove": {
         const position = parseIntArg(args);
         if (position === null) return reply("usage_remove_position_from", { prefix });
-        const player = this.player(room);
-        const removed = await player.playbackLock.run(() => {
-          if (!(position >= 1 && position <= player.tracks.queue.length)) return null;
-          const [track] = player.tracks.queue.splice(position - 1, 1);
-          this.library.maybeDeleteTrackFile(track, "after_playback");
-          return track as Track;
-        });
-        if (!removed) return reply("no_track_at_position", { position });
-        reply("removed", { title: displayTitle(removed) || removed.title });
+        const removed = await this.actions.remove(this.callRoomFor(room), position);
+        if (!removed.ok) return this.sayFailure(room, removed);
+        reply("removed", { title: displayTitle(removed.data) || removed.data.title });
         return;
       }
       case "play":
       case "playnext":
         return this.play(room, command, args);
       case "radio":
-        return this.playRadio(room, args);
-      case "soundcloud": {
+        if (!args) return reply("usage_radio", { prefix });
+        return this.sayPlayed(room, await this.actions.radio(this.callRoomFor(room), args));
+      case "soundcloud":
         if (!args) return reply("usage_soundcloud", { prefix });
-        const [ok, found] = await this.library.findSoundcloud(args);
-        if (!ok) return found === "No results found" ? reply("no_results_found") : reply("search_failed", { results: found });
-        return this.play(room, "play", found.url, { single: true });
-      }
+        return this.sayPlayed(room, await this.actions.soundcloud(this.callRoomFor(room), args, this.notice(room)));
       case "queue":
         return this.showQueue(room);
       case "nowplaying": {
@@ -1081,10 +1055,9 @@ export class IntegratedBot {
         if (!args.trim()) return reply("usage_volume", { prefix });
         const value = parseIntArg(args);
         if (value === null) return reply("volume_must_integer_between");
-        if (value < 0 || value > 200) return reply("volume_must_between");
-        const player = this.player(room);
-        await player.setAudio({ volumePercent: value });
-        return reply(player.worker.running ? "volume_set_applies_immediately" : "volume_set", { volume_percent: player.volumePercent });
+        const result = await this.actions.volume(this.callRoomFor(room), value);
+        if (!result.ok) return this.sayFailure(room, result);
+        return reply(result.data.live ? "volume_set_applies_immediately" : "volume_set", { volume_percent: result.data.percent });
       }
       case "history": {
         const history = this.playHistory.get(this.callRoomFor(room)) ?? [];
@@ -1099,45 +1072,32 @@ export class IntegratedBot {
         return;
       }
       case "save": {
-        const player = this.player(room);
         let tokens = args.split(/\s+/).filter(Boolean);
         const force = tokens.includes("--force");
         tokens = tokens.filter((x) => x !== "--force");
         const name = tokens.join(" ");
         if (!name) return reply("usage_save_name_force", { prefix });
-        if (this.savedQueues.hasQueue(room, name) && !force) return reply("saved_queue_already_exists", { name, prefix });
-        const snapshot: SavedTrack[] = [];
-        let skipped = 0;
-        for (const item of player.tracks.tracks()) {
-          if (item.source_url) {
-            snapshot.push({
-              source_url: item.source_url, title: item.title ?? null, duration: item.duration ?? null,
-              ...(item.radio ? { radio: item.radio } : {}),
-            });
-          }
-          else skipped++;
-        }
-        if (!snapshot.length) return reply("nothing_saveable_queue_right");
-        this.savedQueues.saveQueue(room, name, snapshot);
-        let msg = t("queue_saved", { name, count: snapshot.length });
-        if (skipped) msg += `\n${t("queue_saved_skipped", { count: skipped })}`;
+        const saved = this.actions.save(this.callRoomFor(room), room, name, force);
+        if (!saved.ok) return this.sayFailure(room, saved);
+        let msg = t("queue_saved", { name, count: saved.data.count });
+        if (saved.data.skipped) msg += `\n${t("queue_saved_skipped", { count: saved.data.skipped })}`;
         this.sendMessage(room, msg);
         return;
       }
       case "queues": {
-        const names = this.savedQueues.listNames(room);
-        if (!names.length) return reply("no_saved_queues_room");
-        const entries = names.map((name) => {
-          const tracks = this.savedQueues.loadQueue(room, name) ?? [];
-          return t("saved_queue_line", { name, count: tracks.length, total: formatDuration(sumKnownDurations(tracks)) });
-        });
+        const queues = this.actions.savedQueues(room);
+        if (!queues.ok) return this.sayFailure(room, queues);
+        if (!queues.data.length) return reply("no_saved_queues_room");
+        const entries = queues.data.map(({ name, tracks }) =>
+          t("saved_queue_line", { name, count: tracks.length, total: formatDuration(sumKnownDurations(tracks)) }));
         this.sendMessage(room, `${t("saved_queues_header")}\n${entries.join("\n")}`);
         return;
       }
       case "deletequeue": {
         const name = args.trim();
         if (!name) return reply("usage_deletequeue_name", { prefix });
-        if (!this.savedQueues.deleteQueue(room, name)) return reply("saved_queue_not_found", { name });
+        const deleted = this.actions.deleteQueue(room, name);
+        if (!deleted.ok) return this.sayFailure(room, deleted);
         return reply("deleted_saved_queue", { name });
       }
       case "renamequeue": {
@@ -1156,103 +1116,44 @@ export class IntegratedBot {
       case "load":
         return this.loadSaved(room, args);
       case "skip": {
-        const player = this.requireJoined(room, `${prefix} skip`);
-        if (!player) return;
-        const at = now();
-        if (at - player.lastSkipAt < this.config.SKIP_COOLDOWN_SECONDS) return reply("skip_already_progress");
-        let empty = false, stillLoading = false;
-        await player.playbackLock.run(async () => {
-          if (!player.tracks.current && !player.tracks.queue.length) {
-            empty = true;
-            stillLoading = player.backgroundLoadAlive();
-          } else {
-            player.lastSkipAt = at;
-            this.sendMessage(room, t("skipping"), "noisy");
-            await player.skip();
-          }
-        });
-        // Skipped again while the next playlist track is still loading.
-        if (empty) reply(stillLoading ? "loading_next_track" : "queue_empty");
+        const result = await this.actions.skip(this.callRoomFor(room), this.notice(room));
+        if (!result.ok) this.sayFailure(room, result);
         return;
       }
       case "pause":
-      case "resume":
-        return this.pauseResume(room, command);
+      case "resume": {
+        const result = await this.actions.pauseResume(this.callRoomFor(room), command);
+        if (!result.ok) return this.sayFailure(room, result);
+        return reply(result.data.key, result.data.values);
+      }
       case "shuffle": {
-        const player = this.player(room);
-        const total = await player.playbackLock.run(() => {
-          const pending = player.pendingSources;
-          const queue = player.tracks.queue;
-          if (pending !== null && player.backgroundLoadAlive()) {
-            const pool = [...pending];
-            const keep: Track[] = [];
-            for (const item of queue) {
-              // Radio stays as it is: a source in the pool would be downloaded.
-              if (item.source_url && !item.radio) pool.push(item.source_url);
-              else keep.push(item);
-            }
-            shuffle(pool);
-            queue.splice(0, queue.length, ...keep);
-            pending.splice(0, pending.length, ...pool);
-            return pool.length + keep.length;
-          }
-          shuffle(queue);
-          return queue.length;
-        });
-        if (total < 2) return reply("nothing_shuffle_fewer_than");
-        return reply("shuffled_upcoming_tracks", { count: total });
+        const result = await this.actions.shuffle(this.callRoomFor(room));
+        if (!result.ok) return this.sayFailure(room, result);
+        return reply("shuffled_upcoming_tracks", { count: result.data.count });
       }
       case "loop": {
-        const player = this.requireJoined(room, `${prefix} loop`);
-        if (!player) return;
-        const mode = args.trim().toLowerCase();
-        const wasTrackLoop = player.tracks.loopMode;
-        if (mode === "queue") {
-          player.tracks.loopMode = false;
-          player.tracks.loopQueue = true;
-          if (wasTrackLoop) player.armRemaining();
-          return reply("loop_queue_on");
-        }
-        if (mode === "off") {
-          player.tracks.loopMode = false;
-          player.tracks.loopQueue = false;
-        } else if (player.tracks.toggleLoop()) {
-          player.cancelAutoAdvance();
-          return reply("loop_on");
-        }
-        reply("loop_off");
-        if (wasTrackLoop) player.armRemaining();
-        return;
+        const result = await this.actions.loop(this.callRoomFor(room), args.trim().toLowerCase());
+        if (!result.ok) return this.sayFailure(room, result);
+        return reply(result.data.key);
       }
       case "seek": {
         const target = parseSeek(args);
         if (!target) return reply("usage_seek", { prefix });
-        const player = this.requireJoined(room, `${prefix} seek`);
-        if (!player) return;
-        const answer = await player.playbackLock.run(async () => {
-          const current = player.tracks.current;
-          if (!current || player.currentTrackStartedAt === null) return t("nothing_playing");
-          if (current.radio) return t("seek_radio");
-          const to = Math.max(0, target.relative ? Math.round(player.position()) + target.seconds : target.seconds);
-          if (current.duration !== null && current.duration !== undefined && to >= current.duration) {
-            return t("seek_past_end", { duration: formatDuration(current.duration) });
-          }
-          await player.seek(to);
-          return t("seeked", { position: formatDuration(to) });
-        });
-        this.sendMessage(room, answer);
-        return;
+        const result = await this.actions.seek(this.callRoomFor(room), target);
+        if (!result.ok) {
+          const values = result.key === "seek_past_end" ? { duration: formatDuration(Number(result.values!["duration"])) } : result.values;
+          return this.sayFailure(room, { ...result, values: values ?? {} });
+        }
+        return reply("seeked", { position: formatDuration(result.data.position) });
       }
       case "clear": {
-        const player = this.player(room);
-        const count = await player.playbackLock.run(() => player.clearUpcoming());
-        return reply(count ? "queue_cleared" : "nothing_to_clear", { count });
+        const result = await this.actions.clear(this.callRoomFor(room));
+        if (!result.ok) return this.sayFailure(room, result);
+        return reply(result.data.count ? "queue_cleared" : "nothing_to_clear", { count: result.data.count });
       }
       case "stop": {
-        const away = this.players.get(this.callRoomFor(room));
-        const player = away?.parked && !away.wantsCall ? away : this.requireJoined(room, `${prefix} stop`);
-        if (!player) return;
-        await player.stop();
+        const result = await this.actions.stop(this.callRoomFor(room));
+        if (!result.ok) return this.sayFailure(room, result);
         return reply("stopped_cleared_queue");
       }
       case "status": {
@@ -1334,248 +1235,57 @@ export class IntegratedBot {
     return { text: lines.join("\n"), page, pages };
   }
 
-  /** `single`: the URL of one track (no playlist check). */
-  private async play(room: string, command: "play" | "playnext", rawArgs: string, o: { single?: boolean } = {}): Promise<void> {
-    const t = (key: string, values: Record<string, unknown> = {}): string => this.t(room, key, values);
-    const reply = (key: string, values: Record<string, unknown> = {}): void => this.sendMessage(room, t(key, values));
-    // playnext: the track goes to the front of the queue instead of the end.
-    const front = command === "playnext";
+  private notice(room: string): Notice {
+    return (key, values = {}, priority) => this.sendMessage(room, this.t(room, key, values), priority);
+  }
+
+  private sayFailure(room: string, failure: Failure): void {
+    if (!failure.said) this.sendMessage(room, this.t(room, failure.key, failure.values ?? {}));
+  }
+
+  private async play(room: string, command: "play" | "playnext", rawArgs: string): Promise<void> {
     let args = rawArgs;
-    if (!args) return reply("usage_audio_url_query", { prefix: this.prefix, command });
+    if (!args) return this.sendMessage(room, this.t(room, "usage_audio_url_query", { prefix: this.prefix, command }));
     const search = this.searchResults.get(room);
     if (/^\d+$/.test(args.trim()) && search) {
       const index = Number(args.trim());
       if (now() - search.at <= SEARCH_RESULTS_TTL && index >= 1 && index <= search.urls.length) args = search.urls[index - 1] as string;
     }
-
-    const player = this.player(room);
-    // Before any download: it would be for nothing (joinCall checks again).
-    if (await this.refuseAtCallLimit(player, room)) return;
-    await player.playRequestLock.run(async () => {
-      player.cancelBackgroundLoad();
-
-      let playlist: { title: string | null; entries: string[]; info?: Map<string, Track> | undefined } | null = null;
-      // What was typed as words may fall back to SoundCloud; a link is never replaced.
-      const query = !o.single && !isSpotifyLink(args) && !AudioQueue.looksLikeUrl(AudioQueue.normalizeMediaUrl(args)) ? args : null;
-      // Spotify audio is DRM-protected: read title/artists from Spotify,
-      // then search YouTube like a plain text query.
-      if (isSpotifyLink(args)) {
-        let item;
-        try {
-          item = await resolveSpotify(args);
-        } catch (e) {
-          if (!(e instanceof SpotifyError)) throw e;
-          return reply("spotify_error", { exc: e.message });
-        }
-        if (item.kind === "track") {
-          const track = item.tracks[0]!;
-          this.sendMessage(room, t("spotify_searching_youtube", { display: track.display }), "noisy");
-          args = track.query;
-        } else {
-          playlist = { title: item.name, entries: item.tracks.map((x) => x.query) };
-        }
-      } else if (!o.single && AudioQueue.looksLikeUrl(args) && !AudioQueue.isSingleVideoUrl(AudioQueue.normalizeMediaUrl(args))) {
-        // A plain video link can't be a playlist: skip the yt-dlp probe.
-        const [ok, resolved] = await this.library.resolvePlaylistEntries(args);
-        if (ok && resolved.is_playlist) playlist = resolved;
-      }
-
-      if (playlist && front) return reply("playnext_takes_single_track", { prefix: this.prefix });
-      if (!playlist && (await player.tryStreamFirstIdlePlay(args))) return;
-      if (!(await this.joinCall(player))) return;
-      if (playlist) return this.playPlaylist(room, player, playlist);
-
-      if (this.config.SHOW_PROGRESS_MESSAGES) {
-        if (!AudioQueue.looksLikeUrl(args)) this.sendMessage(room, t("searching", { args }), "noisy");
-        this.sendMessage(room, t("downloading"), "noisy");
-      }
-      let [ok, result] = await this.library.downloadAudio(args);
-      // An error, not "no results": SoundCloud gets one try.
-      if (!ok && query !== null && this.config.SOUNDCLOUD_FALLBACK && result !== "No results found") {
-        const [found, track] = await this.library.findSoundcloud(query);
-        if (found) {
-          const [again, fromSoundcloud] = await this.library.downloadAudio(track.url);
-          if (again) {
-            log.warn(`YouTube failed for ${JSON.stringify(query)}, using SoundCloud: ${String(result).split("\n").at(-1)}`);
-            reply("soundcloud_fallback", { title: track.title });
-            [ok, result] = [true, fromSoundcloud];
-          }
-        }
-      }
-      if (!ok) return this.downloadFailed(room, result as string);
-      await this.enqueue(room, player, result as Downloaded, front);
-    });
+    // playnext: the track goes to the front of the queue instead of the end.
+    this.sayPlayed(room, await this.actions.play(this.callRoomFor(room), args, this.notice(room), { front: command === "playnext" }));
   }
 
-  private downloadFailed(room: string, result: string): void {
-    const radio = /^radio:(\w+)$/.exec(result)?.[1];
-    this.sendMessage(room, radio ? this.t(room, `radio_${radio}`) : this.t(room, "download_failed", { result }));
-  }
-
-  /** `radio <url>`: queued like a track, never downloaded. */
-  private async playRadio(room: string, args: string): Promise<void> {
-    if (!args) return this.sendMessage(room, this.t(room, "usage_radio", { prefix: this.prefix }));
-    const player = this.player(room);
-    if (await this.refuseAtCallLimit(player, room)) return;
-    await player.playRequestLock.run(async () => {
-      player.cancelBackgroundLoad();
-      const [ok, result] = await this.library.radioSource(args);
-      if (!ok) return this.downloadFailed(room, result);
-      if (!(await this.joinCall(player))) return;
-      await this.enqueue(room, player, result, false);
-    });
-  }
-
-  /** Queue a track that is ready and say so; idle: start it. */
-  private async enqueue(room: string, player: RoomPlayer, result: Downloaded, front: boolean): Promise<void> {
+  /** What adding something did. A track that started says so itself ("now playing"). */
+  private sayPlayed(room: string, result: ActionResult<Played>): void {
+    if (!result.ok) return this.sayFailure(room, result);
     const t = (key: string, values: Record<string, unknown> = {}): string => this.t(room, key, values);
-    if (result.source_url && player.tracks.hasSource(result.source_url)) {
-      return this.sendMessage(room, t("track_already_playing_queued", { prefix: this.prefix }));
-    }
-
-    const queued = await player.playbackLock.run(() => {
-      const hadCurrent = player.tracks.current !== null || player.worker.state === "playing";
-      player.addDownloaded(result);
-      const queue = player.tracks.queue;
-      if (front && hadCurrent) queue.unshift(queue.pop() as Track);
-      if (!hadCurrent) return null;
-      const added = queue[front ? 0 : queue.length - 1] as Track;
-      const position = front ? 1 : queue.length;
-
-      const remaining = player.currentTrackRemainingSeconds();
-      let known = remaining !== null, eta = remaining ?? 0;
-      // Sum the durations of the tracks ahead of the newly queued one.
-      for (const item of queue.slice(0, position - 1)) {
-        if (known && item.duration !== null && item.duration !== undefined) eta += item.duration;
-        else known = false;
-      }
+    const played = result.data;
+    if (played.kind === "queued") {
       const lines = [
-        t(front ? "queued_next" : "queued", { title: displayTitle(added) || result.title }),
-        t("queued_position", { position }),
-        t("starts_in", { eta: formatDuration(known ? eta : null) }),
+        t(played.front ? "queued_next" : "queued", { title: played.title }),
+        t("queued_position", { position: played.position }),
+        t("starts_in", { eta: formatDuration(played.eta) }),
       ];
-      const next = player.nextTrackTitle();
-      if (next) lines.push(t("up_next", { title: next }));
-      return { text: lines.join("\n"), track: added };
-    });
-    if (queued !== null) this.panels.send(room, queued.text, { kind: "added", track: queued.track, buttons: [REMOVE] });
-    else await player.playbackLock.run(() => player.advanceQueue({ forceNext: true }));
-  }
-
-  private async playPlaylist(
-    room: string, player: RoomPlayer, playlist: { title: string | null; entries: string[]; info?: Map<string, Track> | undefined },
-  ): Promise<void> {
-    const t = (key: string, values: Record<string, unknown> = {}): string => this.t(room, key, values);
-    const reply = (key: string, values: Record<string, unknown> = {}): void => this.sendMessage(room, t(key, values));
-    if (!playlist.entries.length) return reply("could_not_find_playable");
-    const name = playlist.title || "playlist";
-
-    let unique = [...new Set(playlist.entries.filter((s) => typeof s === "string" && s))];
-    const max = this.config.PLAYLIST_MAX_TRACKS_PER_REQUEST;
-    const overLimit = Math.max(0, unique.length - max);
-    unique = unique.slice(0, max);
-
-    const sources = unique.filter((s) => !player.tracks.hasSource(s));
-    const skippedExisting = unique.length - sources.length;
-    if (!sources.length) return reply("all_tracks_from_are", { playlist_name: name });
-
-    reply("loading_playlist", { playlist_name: name });
-    const [first, firstIndex, failures] = await player.downloadFirstAvailableSource(sources);
-    if (!first) return reply("could_not_load_any", { name });
-
-    await player.playbackLock.run(async () => {
-      const hadCurrent = player.tracks.current !== null || player.worker.state === "playing";
-      player.addDownloaded(first);
-      if (!hadCurrent) await player.advanceQueue({ forceNext: true });
-    });
-
-    const remaining = sources.filter((_s, i) => i !== firstIndex);
-    if (remaining.length) {
-      player.startBackgroundLoad(name, remaining, { dedupeExisting: true, sourceLabel: "playlist", info: playlist.info });
+      if (played.next) lines.push(t("up_next", { title: played.next }));
+      this.panels.send(room, lines.join("\n"), { kind: "added", track: played.track, buttons: [REMOVE] });
+    } else if (played.kind === "playlist") {
+      const summary = [t("playlist_loaded", { name: played.name, count: played.count })];
+      if (played.skippedExisting) summary.push(t("playlist_skipped_queued", { count: played.skippedExisting }));
+      if (played.overLimit) summary.push(t("playlist_skipped_limit", { limit: played.limit, count: played.overLimit }));
+      if (played.failures) summary.push(t("playlist_failed", { count: played.failures }));
+      this.sendMessage(room, summary.join("\n"));
     }
-    const summary = [t("playlist_loaded", { name, count: 1 + remaining.length })];
-    if (skippedExisting) summary.push(t("playlist_skipped_queued", { count: skippedExisting }));
-    if (overLimit) summary.push(t("playlist_skipped_limit", { limit: max, count: overLimit }));
-    if (failures) summary.push(t("playlist_failed", { count: failures }));
-    this.sendMessage(room, summary.join("\n"));
   }
 
   private async loadSaved(room: string, args: string): Promise<void> {
     const reply = (key: string, values: Record<string, unknown> = {}): void => this.sendMessage(room, this.t(room, key, values));
     const name = args.trim();
     if (!name) return reply("usage_load_name", { prefix: this.prefix });
-    const tracks = this.savedQueues.loadQueue(room, name);
-    if (tracks === null) return reply("saved_queue_not_found", { name });
-    if (!tracks.length) return reply("saved_queue_empty", { name });
-
-    const player = this.player(room);
-    if (player.parked) player.parked.pending = null; // replaced by this queue
-    if (!(await this.joinCall(player, { replyRoom: room }))) return;
-    player.cancelBackgroundLoad();
-    reply("loading_saved_queue", { name });
-
-    const sources: string[] = [];
-    const radio = new Map<string, Track>();
-    let failures = 0;
-    for (const track of tracks) {
-      const url = isDict(track) ? track.source_url : null;
-      if (url) sources.push(url);
-      else failures++;
-      if (url && track.radio) radio.set(url, { title: track.title, source_url: url, radio: track.radio });
-    }
-    const [first, firstIndex, downloadFailures] = await player.downloadFirstAvailableSource(sources, radio);
-    failures += downloadFailures;
-    if (!first) return reply("could_not_load_any", { name });
-
-    await player.playbackLock.run(async () => {
-      // The track being replaced was stopped, not played to the end.
-      player.emitTrackFinished("stopped");
-      const prior = player.tracks.tracks();
-      player.cancelAutoAdvance();
-      player.cancelPlaybackWait();
-      await player.worker.stopPlayback(true);
-      player.tracks.clearQueue();
-      player.tracks.current = null;
-      for (const track of prior) this.library.maybeDeleteTrackFile(track, "after_playback");
-      player.addDownloaded(first);
-      await player.advanceQueue({ forceNext: true });
-    });
-
-    const remaining = sources.filter((_s, i) => i !== firstIndex);
-    if (remaining.length) {
-      player.startBackgroundLoad(name, remaining, { dedupeExisting: false, sourceLabel: "saved queue", info: radio });
-      reply("more_tracks_queued", { count: remaining.length });
-    } else if (failures) {
-      reply("failed_count", { failures });
-    }
-  }
-
-  private async pauseResume(room: string, command: "pause" | "resume"): Promise<void> {
-    const player = this.requireJoined(room, `${this.prefix} ${command}`);
-    if (!player) return;
-    const t = (key: string, values: Record<string, unknown> = {}): string => this.t(room, key, values);
-    const answer = await player.playbackLock.run(async () => {
-      // The paused track ended another way (leave, failed track): drop the stale pause
-      if (player.pausedAt !== null && (!player.tracks.current || player.currentTrackStartedAt === null)) {
-        player.pausedAt = null;
-        player.pausedWall = null;
-      }
-      const paused = player.pausedAt !== null;
-      if (command === "pause" && !paused) {
-        if (!player.tracks.current || player.currentTrackStartedAt === null) return t("nothing_playing");
-        await player.pause();
-        return t("paused", { prefix: this.prefix });
-      }
-      // `pause` toggles, but after an automatic pause it means "stay paused".
-      if (command === "pause" && player.autoPaused) {
-        player.autoPaused = false;
-        return t("paused", { prefix: this.prefix });
-      }
-      if (!paused) return t("not_paused");
-      await player.resume();
-      return t("resumed");
-    });
-    this.sendMessage(room, answer);
+    const result = await this.actions.load(this.callRoomFor(room), room, name, this.notice(room));
+    if (!result.ok) return this.sayFailure(room, result);
+    const { remaining, failures } = result.data;
+    if (remaining) reply("more_tracks_queued", { count: remaining });
+    else if (failures) reply("failed_count", { failures });
   }
 
   // ── start and stop ────────────────────────────────────────────────────────

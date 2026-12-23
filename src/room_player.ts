@@ -80,6 +80,8 @@ export class RoomPlayer {
   readonly playRequestLock = new Mutex();
   lastSkipAt = -Infinity;
   private restartFailedNotified = false;
+  /** why the last `join` failed (already said in the call room) */
+  joinError: { ok: false; key: string; values: Record<string, unknown> } | null = null;
   /** Offset in the track at which the current ffmpeg was started (seek, continue). */
   private startOffset = 0;
   /** The source the background loader is downloading right now. */
@@ -195,14 +197,16 @@ export class RoomPlayer {
   private async joinNow(): Promise<boolean> {
     if (!this.worker.available) {
       this.worker.release();
-      this.say("call_worker_not_found");
+      this.joinError = { ok: false, key: "call_worker_not_found", values: {} };
+      this.say(this.joinError.key);
       return false;
     }
     try {
       await this.worker.start(this.roomId);
     } catch (e) {
       this.worker.release();
-      this.say("failed_join_element_call", { exc: e instanceof Error ? e.message : String(e) });
+      this.joinError = { ok: false, key: "failed_join_element_call", values: { exc: e instanceof Error ? e.message : String(e) } };
+      this.say(this.joinError.key, this.joinError.values);
       return false;
     }
     this.say("joined_element_call");
@@ -505,7 +509,8 @@ export class RoomPlayer {
       this.worker.state !== "playing";
   }
 
-  async tryStreamFirstIdlePlay(args: string): Promise<boolean> {
+  /** "duplicate": it is playing or queued already (nothing was done). */
+  async tryStreamFirstIdlePlay(args: string): Promise<boolean | "duplicate"> {
     if (!this.shouldStreamFirstIdle()) return false;
 
     let joinOk: boolean, resolved: Result<StreamSource>;
@@ -525,10 +530,7 @@ export class RoomPlayer {
     if (!joinOk || !success || result.live) return false;
 
     const sourceUrl = result.source_url;
-    if (this.tracks.hasSource(sourceUrl)) {
-      this.say("track_already_playing_queued", { prefix: this.bot.prefix });
-      return true;
-    }
+    if (this.tracks.hasSource(sourceUrl)) return "duplicate";
     const title = result.title || "track";
     const track: Track = {
       title,
