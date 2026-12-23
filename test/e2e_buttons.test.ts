@@ -121,6 +121,9 @@ describe("covers and buttons end to end", () => {
     // reactions (the emoji) and redactions are plain, as with Element; everything else is encrypted
     assert.deepEqual([...types].sort(), ["m.reaction", "m.room.encrypted", "m.room.redaction"]);
     assert.ok(!JSON.stringify(stored).includes("secret-song"));
+    // Clients apply an edit only if the relation is readable outside the encrypted part.
+    const outer = stored.filter((e) => e.type === "m.room.encrypted").map((e) => relation(e as unknown as RawEvent));
+    assert.ok(outer.some((r) => r.rel_type === "m.replace" && r.event_id), "the edit has no m.relates_to in clear");
   });
 
   it("search results and `added to queue` take buttons too", async () => {
