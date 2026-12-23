@@ -165,9 +165,11 @@ When the bot joins a call it posts one message with a link to that call's page. 
 
 > **Whoever has the link controls the music in that room until the link expires**: there are no accounts or passwords. Everybody in the room sees the message, and can pass it on. With `uploads = true` they can also put files on your machine (into the bot's `data/uploads/`, up to `upload_total_mb`). Use HTTPS, and give the link only to people you would let touch the music.
 
-The bot speaks plain HTTP and listens on `127.0.0.1:8095` only. To reach it from elsewhere put a web server with a certificate in front.
+The bot speaks plain HTTP and listens on `127.0.0.1:8095` only. To reach it from elsewhere, put a web server with a certificate in front, or use Tailscale, or open it to your home network only; all three are below. `public_url` only tells the bot which address to write into the link, it doesn't open anything by itself.
 
 **With Docker** set `listen = "0.0.0.0"` (inside the container) and uncomment the `ports` lines in `docker-compose.yml`, which publish it on the machine's own `127.0.0.1` only. **Without Docker** leave `listen` as it is.
+
+### Your own domain
 
 [Caddy](https://caddyserver.com) (gets the certificate by itself):
 
@@ -197,6 +199,33 @@ location /api/events {
 ```
 
 The page also works under a path (`public_url = "https://example.org/music"`) if the web server strips it (Caddy `handle_path /music/*`, nginx `location /music/ { proxy_pass http://127.0.0.1:8095/; }`, and the same for `/music/api/events`). The token is in the part of the link after `#`, which browsers don't send, so it doesn't show up in the web server's logs.
+
+### Tailscale
+
+No domain, certificate or web server needed. On the machine the bot runs on:
+
+```bash
+tailscale serve --bg --https=10000 http://127.0.0.1:8095
+```
+
+```toml
+public_url = "https://<machine>.<tailnet>.ts.net:10000"   # `tailscale serve status` shows it
+```
+
+Only devices in your tailnet can open the page then. For friends without Tailscale, `tailscale funnel --bg --https=10000 http://127.0.0.1:8095` opens the same address to the whole internet. Funnel works on ports 443, 8443 and 10000 only. `tailscale serve --https=10000 off` closes it again.
+
+### Home network only
+
+No HTTPS: the link, and with it the control of the music, can be read by others on that network. Don't forward this port to the internet.
+
+```toml
+listen = "0.0.0.0"
+public_url = "http://192.168.1.50:8095"   # the address of the bot's machine
+```
+
+With Docker, publish the port as `"8095:8095"` instead of `"127.0.0.1:8095:8095"`. A firewall on the machine has to let port 8095 in.
+
+### Uploads
 
 Uploads (`uploads = true`) take the audio formats of [your own music](#your-own-music), are checked with ffprobe, never overwrite anything, and appear in the library as the folder "Uploads", in the chat too. The page can't delete them: remove files from `data/uploads/` yourself (with Docker: in the `musicbot_data` volume).
 
