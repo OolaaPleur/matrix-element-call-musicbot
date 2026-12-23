@@ -237,9 +237,12 @@ Update as usual; nothing has to be changed. These are new and **on by default** 
 - the bot puts reactions under some of its messages as buttons (`ui.reaction_buttons = false`);
 - an empty call pauses playback at once, and the bot comes back when someone joins within 30 minutes, also after a restart (`worker.resume_when_back_minutes = 0`);
 - it asks GitHub once a day for a newer yt-dlp and downloads it into `data/yt-dlp/` (`audio.ytdlp_auto_update = false`);
-- a text `play` that fails on YouTube tries SoundCloud (`audio.soundcloud_fallback = false`).
+- a text `play` that fails on YouTube tries SoundCloud (`audio.soundcloud_fallback = false`);
+- files you put into the `music/` folder can be played by anybody in the room (`library.enabled = false`). With Docker, `git pull` brings the new `docker-compose.yml` that mounts this folder; if you keep your own compose file, add the `./music:/app/music:ro,z` line.
 
-With all five turned off the bot behaves as in 2.0, apart from the new commands and `loop off`, which now always turns looping off.
+The [web player](#web-player) is new too, and off until you turn it on.
+
+With all six turned off the bot behaves as in 2.0, apart from the new commands and `loop off`, which now always turns looping off.
 
 ## Upgrading from the Python version
 
