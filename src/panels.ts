@@ -5,6 +5,7 @@ import { CancelledError, Task, WorkQueue, settledWithin, sleep } from "./aio.ts"
 import type { IntegratedBot } from "./bot.ts";
 import { fetchCover, type Cover } from "./cover.ts";
 import { errText, makeLogger } from "./log.ts";
+import { isLocal, type Hit } from "./library.ts";
 import type { NowPlaying } from "./playback_state.ts";
 import { displayTitle, type Track } from "./track_meta.ts";
 
@@ -26,7 +27,7 @@ const MAX_POSTS = 200;
 const MAX_PRESSES = 500;
 
 export interface Post {
-  kind: "now" | "search" | "queue" | "added";
+  kind: "now" | "search" | "queue" | "added" | "filepick" | "files";
   roomId: string;
   buttons: string[];
   eventId: string | null;
@@ -36,8 +37,13 @@ export interface Post {
   track?: Track;
   /** search */
   urls?: string[];
-  /** queue: the page shown, from 0 */
+  /** queue, files: the page shown, from 0 */
   page?: number;
+  /** filepick: what the digits add, and whether as next */
+  picks?: Hit[];
+  front?: boolean;
+  /** files: the folder listed */
+  folder?: string;
 }
 
 interface Job {
@@ -113,7 +119,9 @@ export class Panels {
   /** The m.image content, without its text. */
   private async coverContent(roomId: string, url: string, size: "large" | "small"): Promise<Record<string, unknown>> {
     const start = performance.now();
-    const cover: Cover = await fetchCover(url, size, this.bot.config.PROXY, tunables.coverWaitMs);
+    const cover: Cover = isLocal(url)
+      ? await this.bot.music.cover(url, size, tunables.coverWaitMs)
+      : await fetchCover(url, size, this.bot.config.PROXY, tunables.coverWaitMs);
     const made = performance.now();
     const source = await this.bot.matrix.uploadImage(roomId, cover.data, "image/jpeg");
     log.info(`Cover ready: made in ${Math.round(made - start)} ms, uploaded in ${Math.round(performance.now() - made)} ms`);
@@ -182,13 +190,16 @@ export class Panels {
 
   // ── messages with buttons ─────────────────────────────────────────────────
 
-  /** A search result, queue page or "added to queue" message. */
-  send(roomId: string, text: string, post: Pick<Post, "kind" | "buttons" | "track" | "urls" | "page">, ttlSeconds = 0): void {
+  /** A search result, queue or folder page, or "added to queue" message. */
+  send(
+    roomId: string, text: string, post: Pick<Post, "kind" | "buttons" | "track" | "urls" | "page" | "picks" | "front" | "folder">,
+    ttlSeconds = 0,
+  ): void {
     if (!this.buttonsOn || !post.buttons.length) return this.bot.sendMessage(roomId, text);
     const full: Post = { ...post, roomId, eventId: null, retired: false };
-    // Only the latest queue message turns its pages.
-    if (post.kind === "queue") {
-      for (const old of [...this.posts.values()]) if (old.kind === "queue" && old.roomId === roomId) this.retire(old);
+    // Only the latest queue (or folder) message turns its pages.
+    if (post.kind === "queue" || post.kind === "files") {
+      for (const old of [...this.posts.values()]) if (old.kind === post.kind && old.roomId === roomId) this.retire(old);
     }
     this.publish(full, { msgtype: "m.text", body: text });
     if (ttlSeconds) setTimeout(() => this.retire(full), ttlSeconds * 1000).unref();

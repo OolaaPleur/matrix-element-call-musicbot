@@ -184,6 +184,17 @@
 # usage_jump = "❌ Использование: {prefix} jump <номер из {prefix} queue>"
 # moved = "↕️ Новая позиция {position}: {title}"
 # nothing_before = "ℹ️ До этого ничего не играло"
+# usage_file = "❌ Использование: {prefix} file [next] <слова>"
+# library_off = "ℹ️ Папка с музыкой отключена ([library] enabled в конфиге)"
+# library_empty = "📂 Музыки пока нет. Положите аудиофайлы в `{folder}` на машине, где работает бот."
+# library_scanning = "⏳ Папка с музыкой ещё читается, повторите чуть позже"
+# file_pick_hint = "`{prefix} file <n>` в течение {minutes} мин"
+# files_hint = "`{prefix} file <слова>` добавит трек или папку"
+# no_such_folder = "❌ Такой папки нет"
+# folder_queued = { one = "✅ Из `{name}` добавлен {count} трек", few = "✅ Из `{name}` добавлены {count} трека", many = "✅ Из `{name}` добавлено {count} треков" }
+# folder_queued_next = { one = "✅ Следующим из `{name}`: {count} трек", few = "✅ Следующими из `{name}`: {count} трека", many = "✅ Следующими из `{name}`: {count} треков" }
+# local_file_gone = "⚠️ Файла больше нет, пропускаю: {title}"
+# local_files_gone = { one = "⚠️ Пропущен {count} трек: файла больше нет", few = "⚠️ Пропущены {count} трека: файлов больше нет", many = "⚠️ Пропущено {count} треков: файлов больше нет" }
 # help = """
 # 🎵 Команды  (префикс: {prefix})
 #
@@ -196,6 +207,8 @@
 # {prefix} playnext (pn) <ссылка или запрос> — добавить трек следующим
 # {prefix} soundcloud (sc) <запрос> — найти и включить с SoundCloud
 # {prefix} radio <ссылка> — интернет-радио
+# {prefix} file [next] <слова> — добавить трек или папку из папки с музыкой
+# {prefix} files [папка] [страница] — что лежит в папке с музыкой
 # {prefix} search (sr) <запрос> — показать {results} результатов; потом {prefix} play <n> / {prefix} playnext <n>
 # {prefix} queue (q) — очередь и когда начнётся каждый трек
 # {prefix} remove (rm) <n> — убрать трек n из очереди

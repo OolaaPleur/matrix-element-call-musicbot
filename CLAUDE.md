@@ -78,6 +78,11 @@ Exit codes: 0 clean stop; **78** = not set up / bad config / access token reject
 - Anyone can send a URL, so: http(s) only, public addresses only, checked for every redirect and playlist entry. ffmpeg gets `http_proxy` = `GuardProxy` (127.0.0.1) and a protocol whitelist, which covers its redirects and HLS segments. Radio ignores `audio.proxy`
 - `soundcloud` / `soundcloud_fallback`: flat `scsearch5`, first hit that resolves without a preview format
 
+### Music folder (`src/library.ts`, `[library]`)
+- `bot.music` (not `bot.library`, which is the download cache): index of `music_dir` in `data/library.json` (path + size + mtime), ffprobe 2 at a time in the background, rescanned when a command asks and the last scan is older than 30 s. Read only. A file is addressed by its index entry, and `realpath` must stay inside the folder; the folder may not overlap `data/` or the audio cache. ffprobe/ffmpeg get `file:` and a demuxer whitelist
+- Tracks have `source_url = local:<relative path>`; `isLocal` keeps them out of the cache (`maybeDeleteTrackFile`), of yt-dlp and of the shuffle pool. They are looked up again every time they are played; gone ones are passed over in `advance` / `syncCurrentTrack` with one message
+- `thumbnail` of such a track is its `local:` URL: `Panels` asks `music.cover()` (embedded picture, else cover/folder/front/album image) instead of fetching
+
 ### yt-dlp (`src/ytdlp.ts`)
 - `YtDlp.command()` is the one resolver: the newer of the data copy and the one on PATH. Updates: latest GitHub release, `SHA2-256SUMS`, `--version`, then `data/yt-dlp/yt-dlp`; it runs from `data/yt-dlp/versions/<v>/` so a download in progress keeps its file
 
@@ -148,7 +153,7 @@ Exit codes: 0 clean stop; **78** = not set up / bad config / access token reject
 - `data/credentials.json` — account and owners
 - `data/cross_signing_keys.json` — cross-signing private keys (0600)
 - `data/worker_device.json`, `data/worker_crypto_store.v8` — the call worker's own device and its crypto store
-- `data/saved_queues.json`, `data/room_languages.json`, `data/playback_state.json`, `data/yt-dlp/`
+- `data/saved_queues.json`, `data/room_languages.json`, `data/playback_state.json`, `data/library.json`, `data/yt-dlp/`
 - `data/crypto_store/`, `data/device_id` — left by the Python version, unused
 - `logs/` — rotating log files; `musicbot.clean.log` filters MatrixRTC noise
 - `call_worker/call_worker.log` — Node.js worker log

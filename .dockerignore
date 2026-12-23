@@ -21,3 +21,5 @@ call_worker/.matrix-localstorage.json
 call_worker.log
 call_worker.log.*
 CLAUDE.local.md
+music/*
+!music/.gitkeep

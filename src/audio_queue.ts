@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync } from "node:fs";
 import { basename, delimiter, extname, join, resolve, sep } from "node:path";
 import { CancelledError, Mutex, throwIfAborted } from "./aio.ts";
+import { isLocal } from "./library.ts";
 import { errText, makeLogger } from "./log.ts";
 import { hostname, isDict, parseQsl, urlencode, urlparse, urlunparse } from "./pycompat.ts";
 import { RadioError, isEndless, radioUrl, resolveRadio } from "./radio.ts";
@@ -286,7 +287,8 @@ export class AudioQueue {
   }
 
   maybeDeleteTrackFile(track: Track | null | undefined, trigger: "after_playback" | "shutdown"): void {
-    if (!track) return;
+    // A file of the music folder is never the cache's to delete.
+    if (!track || isLocal(track.source_url)) return;
     if (!track.non_cacheable) {
       if (this.cacheMode !== "always_delete") return;
       if (trigger === "after_playback" && !this.cacheDeleteAfterPlayback) return;

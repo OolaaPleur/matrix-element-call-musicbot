@@ -14,6 +14,7 @@ services:
       - musicbot_logs:/app/logs
       - musicbot_data:/app/data
       - musicbot_cache:/app/cache
+      - ./music:/app/music:ro,z     # your own music (see "Your own music" in the README)
 
 # Fixed names: the same whatever the clone's folder is called (compose would
 # otherwise prefix them with it), and what the README calls them.

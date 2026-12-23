@@ -9,6 +9,7 @@ import { AudioQueue, TrackQueue, type Downloaded, type Result, type StreamSource
 import type { IntegratedBot } from "./bot.ts";
 import type { CallHandle, PlayOptions, WorkerEvent } from "./call_worker.ts";
 import type { Config } from "./config.ts";
+import { isLocal } from "./library.ts";
 import { errText, makeLogger } from "./log.ts";
 import { savedTrack, type PendingLoad, type SavedRoom } from "./playback_state.ts";
 import { detectSource, displayTitle, extractMetadata, type Track } from "./track_meta.ts";
@@ -432,6 +433,10 @@ export class RoomPlayer {
 
   /** A track kept over a restart or an empty call may have neither file nor stream URL any more. */
   private async ensureSource(track: Track): Promise<void> {
+    if (isLocal(track.source_url)) {
+      if (!(await this.attachLocal(track))) throw new Error(this.t("local_file_gone", { title: displayTitle(track) }));
+      return;
+    }
     if (track.stream_url || (track.file && existsSync(track.file)) || !track.source_url) return;
     delete track.file;
     if (track.radio === "stream") {
@@ -454,6 +459,20 @@ export class RoomPlayer {
     if (!ok) throw new Error(result);
     track.file = result.file;
     track.non_cacheable = result.non_cacheable;
+  }
+
+  /** A file of the music folder, looked up again in the index each time it is played. */
+  private async attachLocal(track: Track): Promise<boolean> {
+    const [ok, result] = await this.bot.music.source(track.source_url!);
+    if (!ok) return false;
+    track.file = result.file;
+    if (result.thumbnail) track.thumbnail = result.thumbnail;
+    return true;
+  }
+
+  private sayGone(gone: Track[]): void {
+    if (gone.length === 1) this.say("local_file_gone", { title: displayTitle(gone[0]) });
+    else if (gone.length) this.say("local_files_gone", { count: gone.length });
   }
 
   private watchPlayback(generation: number, sourceRef: string | null): void {
@@ -615,6 +634,21 @@ export class RoomPlayer {
 
   async syncCurrentTrack(announce = true, from: PlayOptions = {}): Promise<boolean> {
     if (!this.tracks.current || !this.inCall) return false;
+    const playing = this.tracks.current;
+    if (isLocal(playing.source_url) && !(await this.attachLocal(playing))) {
+      // Deleted since: on to the next one.
+      this.emitTrackFinished("stopped");
+      this.retireNowPlaying();
+      this.tracks.current = null;
+      this.currentTrackStartedAt = null;
+      this.pausedAt = null;
+      this.pausedWall = null;
+      this.sayGone([playing]);
+      if (this.tracks.queue.length) await this.advanceQueue({ forceNext: true });
+      else await this.worker.stopPlayback(false);
+      this.bot.stateChanged();
+      return false;
+    }
     try {
       this.cancelPlaybackWait();
       // The track restarts from the beginning: close the interrupted play (it isn't a finished
@@ -808,6 +842,7 @@ export class RoomPlayer {
 
   /** A source of a playlist or saved queue, ready to queue: downloaded, unless it is radio. */
   private loadSource(url: string, info: Track | undefined, signal?: AbortSignal): Promise<Result<Downloaded>> {
+    if (isLocal(url)) return this.bot.music.source(url);
     return info?.radio === "stream" ? this.library.radioSource(url) : this.library.downloadAudio(url, signal);
   }
 
@@ -1043,7 +1078,14 @@ export class RoomPlayer {
 
     // `loop queue`: a finished or skipped track goes to the end (a failed one is dropped).
     if (previous && this.tracks.loopQueue && !o.drop) this.requeue(previous);
-    const next = o.forceNext ? this.tracks.getNext() : this.tracks.getCurrentOrNext();
+    let next = o.forceNext ? this.tracks.getNext() : this.tracks.getCurrentOrNext();
+    // Files of the music folder that are gone are passed over, with one message.
+    const gone: Track[] = [];
+    while (next && isLocal(next.source_url) && !(await this.attachLocal(next))) {
+      gone.push(next);
+      next = this.tracks.getNext();
+    }
+    this.sayGone(gone);
     if (previous && previous !== next) {
       this.library.maybeDeleteTrackFile(previous, "after_playback");
       // A failed track is nothing to go back to.
@@ -1054,7 +1096,7 @@ export class RoomPlayer {
       this.retireNowPlaying();
       this.currentTrackStartedAt = null;
       // The background loader is still fetching the next track; it starts playback itself
-      this.say(this.backgroundLoadAlive() ? "loading_next_track" : "queue_empty");
+      if (!gone.length) this.say(this.backgroundLoadAlive() ? "loading_next_track" : "queue_empty");
       return;
     }
 
@@ -1224,8 +1266,16 @@ export class RoomPlayer {
   /** Play the track that played last; the current one goes back to the front of the queue. Caller holds
    *  playbackLock. False: nothing played before. */
   async previous(): Promise<boolean> {
-    const target = this.bot.played.get(this.roomId)?.pop();
-    if (!target) return false;
+    const played = this.bot.played.get(this.roomId);
+    let target = played?.pop();
+    const gone: Track[] = [];
+    // Before stopping anything: a file that is gone is no track to go back to.
+    while (target && isLocal(target.source_url) && !(await this.attachLocal(target))) {
+      gone.push(target);
+      target = played!.pop();
+    }
+    this.sayGone(gone);
+    if (!target) return gone.length > 0;
     await this.interrupt();
     // With queue loop it also waits at the end of the queue: it is taken back from there.
     if (this.tracks.loopQueue) this.unqueue(target.source_url);

@@ -4,6 +4,7 @@
 // What belongs to a track ("now playing", "joined the call") is still said by its RoomPlayer.
 import { AudioQueue, type Downloaded, type SearchResult } from "./audio_queue.ts";
 import type { IntegratedBot, Priority } from "./bot.ts";
+import { LOCAL, cleanText, isLocal, type Hit } from "./library.ts";
 import { makeLogger } from "./log.ts";
 import { isDict } from "./pycompat.ts";
 import { now, type RoomPlayer } from "./room_player.ts";
@@ -40,6 +41,7 @@ export interface Queued {
 export type Played =
   | { kind: "started" }
   | Queued
+  | { kind: "folder"; name: string; count: number; skippedExisting: number; overLimit: number; limit: number; front: boolean }
   | { kind: "playlist"; name: string; count: number; skippedExisting: number; overLimit: number; limit: number; failures: number };
 
 export interface SavedQueueInfo {
@@ -212,6 +214,45 @@ export class Actions {
     return result;
   }
 
+  /** A track or a folder of the music folder; `front`: play it next instead of last. */
+  async addLocal(callRoom: string, hit: Hit, o: { front?: boolean } = {}): Promise<ActionResult<Played>> {
+    const bot = this.bot, front = o.front ?? false;
+    const player = bot.playerOf(callRoom);
+    const refused = await this.overLimit(player);
+    if (refused) return refused;
+    const result = await player.playRequestLock.run(async (): Promise<ActionResult<Played>> => {
+      const name = cleanText(hit.path.slice(hit.path.lastIndexOf("/") + 1));
+      const all = hit.kind === "folder" ? bot.music.folderTracks(hit.path).map((t) => t.path) : [hit.path];
+      const fresh = all.filter((p) => !player.tracks.hasSource(LOCAL + p));
+      if (hit.kind === "folder" && all.length && !fresh.length) return fail("all_tracks_from_are", { playlist_name: name });
+      const max = bot.config.PLAYLIST_MAX_TRACKS_PER_REQUEST;
+      const sources: Downloaded[] = [];
+      for (const path of hit.kind === "folder" ? fresh.slice(0, max) : all) {
+        const [there, source] = await bot.music.source(LOCAL + path);
+        if (there) sources.push(source);
+      }
+      if (!sources.length) return fail("local_file_gone", { title: name });
+      const failure = await this.enter(player);
+      if (failure) return failure;
+      if (hit.kind === "track") return this.enqueue(player, sources[0]!, front);
+
+      let idle = false;
+      await player.playbackLock.run(async () => {
+        idle = player.tracks.current === null && player.worker.state !== "playing";
+        const before = player.tracks.queue.length;
+        for (const source of sources) player.addDownloaded(source);
+        if (front) player.tracks.queue.unshift(...player.tracks.queue.splice(before));
+        if (idle) await player.advanceQueue({ forceNext: true });
+      });
+      return ok({
+        kind: "folder", name, count: sources.length, skippedExisting: all.length - fresh.length,
+        overLimit: Math.max(0, fresh.length - max), limit: max, front: front && !idle,
+      });
+    });
+    bot.stateChanged();
+    return result;
+  }
+
   private downloadFailed(result: string): Failure {
     const radio = /^radio:(\w+)$/.exec(result)?.[1];
     return radio ? fail(`radio_${radio}`) : fail("download_failed", { result });
@@ -340,7 +381,7 @@ export class Actions {
         const keep: Track[] = [];
         for (const item of queue) {
           // Radio stays as it is: a source in the pool would be downloaded.
-          if (item.source_url && !item.radio) pool.push(item.source_url);
+          if (item.source_url && !item.radio && !isLocal(item.source_url)) pool.push(item.source_url);
           else keep.push(item);
         }
         shuffle(pool);
@@ -528,6 +569,8 @@ export class Actions {
         if (url) sources.push(url);
         else failures++;
         if (url && track.radio) radio.set(url, { title: track.title, source_url: url, radio: track.radio });
+        // Files of the music folder: their titles for `queue` while they wait.
+        else if (url && isLocal(url)) radio.set(url, { title: track.title, duration: track.duration ?? null, source_url: url });
       }
       const [first, firstIndex, downloadFailures] = await player.downloadFirstAvailableSource(sources, radio);
       failures += downloadFailures;

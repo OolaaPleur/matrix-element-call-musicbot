@@ -83,9 +83,14 @@ function convert(image: Buffer, output: string[], signal: AbortSignal): Promise<
   });
 }
 
-export async function fetchCover(url: string, size: CoverSize, proxy: string, timeoutMs: number): Promise<Cover> {
-  const signal = AbortSignal.timeout(timeoutMs);
-  const data = await toJpeg(await fetchImage(url, proxy, signal), size, signal);
+/** A picture already at hand, in one of the cover sizes. */
+export async function makeCover(image: Buffer, size: CoverSize, signal: AbortSignal): Promise<Cover> {
+  const data = await toJpeg(image, size, signal);
   const [width, height] = jpegSize(data);
   return { data, width, height };
+}
+
+export async function fetchCover(url: string, size: CoverSize, proxy: string, timeoutMs: number): Promise<Cover> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  return makeCover(await fetchImage(url, proxy, signal), size, signal);
 }

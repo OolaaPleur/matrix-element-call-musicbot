@@ -18,6 +18,7 @@ Related projects:
 
 - [Features](#features)
 - [Install](#install)
+- [Your own music](#your-own-music)
 - [Upgrading from the Python version](#upgrading-from-the-python-version) · [from 2.0](#upgrading-from-20)
 - [Commands](#commands)
 - [Configuration](#configuration)
@@ -33,6 +34,7 @@ Related projects:
 - Plays in Element Call: stereo, configurable Opus bitrate
 - YouTube links, search, playlists and channels; Spotify links looked up on YouTube
 - SoundCloud search (also the stand-in when YouTube fails) and internet radio
+- [Your own music files](#your-own-music) from a folder
 - Queue with ETA, play-next, previous, jump, move, seek, shuffle, track or queue loop, history and saved queues
 - Cover in the "now playing" message, and reactions under the bot's messages that work as buttons
 - Pauses when everyone leaves the call and comes back when someone joins, also after a restart
@@ -130,6 +132,21 @@ Updating and changing setup's answers work with the same commands as on Linux.
 - **Build the image yourself** (e.g. with your own changes): uncomment `build: .` in `docker-compose.yml` and run `docker compose up -d --build`. The build downloads the npm packages, the native crypto library and yt-dlp.
 - **Without Docker** (Linux): see [docs/install-raw.md](docs/install-raw.md), including a systemd unit.
 
+## Your own music
+
+The bot also plays files of its own: mp3, flac, ogg, opus, m4a, aac, wav, wma, aiff, alac and mka, in any number of folders (hidden files are ignored). It only reads them; they don't go into the download cache.
+
+**With Docker** put them into the `music/` folder of your clone; `docker-compose.yml` mounts it read-only. To use a folder you already have, change the left side: `- /home/you/Music:/app/music:ro,z`. The bot runs as uid 10001, which must be able to read the files and enter the folders: `chmod -R a+rX music` does that. (`:z` relabels the folder on SELinux systems; don't point it at your whole home folder.)
+
+**Without Docker** put them into `music/` in the bot's folder, or set `[library] music_dir` (or `MUSIC_DIR`) to another one. It must not overlap the bot's `data/` or audio cache.
+
+Then in the room:
+
+- `!m files` lists the folders and tracks (`!m files live 2`: the folder matching "live", page 2);
+- `!m file blue monday` adds the track or folder that has all these words in its artist, title, album or path (case and accents don't matter). With several hits it lists up to 5: pick one with `!m file 2` or the buttons. `!m file next …` plays it next.
+
+A folder adds all its tracks, subfolders included, in album order (disc, track number, file name), up to `playlist.max_tracks_per_request`. Covers come from the file, else from `cover`, `folder`, `front` or `album` (`.jpg`, `.png`, `.webp`) beside it. New and removed files are noticed without a restart.
+
 ## Upgrading from 2.0
 
 Update as usual; nothing has to be changed. These are new and **on by default** (each can be turned off in `config/config.toml`, see [Configuration](#configuration)):
@@ -205,6 +222,7 @@ The ones you need most:
 | `!m search <query>` | List 5 results, then `!m play <n>` |
 | `!m queue` | Show the queue with ETA |
 | `!m radio <url>` · `!m sc <query>` | Internet radio; play from SoundCloud |
+| `!m file <words>` · `!m files` | [Your own music](#your-own-music): add it, list it |
 | `!m skip` · `!m pause` · `!m stop` | Skip, pause/resume, stop and clear the queue |
 | `!m volume <0-200>` | Playback volume |
 | `!m leave` | Leave the call |
@@ -222,6 +240,8 @@ The ones you need most:
   - Spotify links (tracks, albums, playlists, artists; first 100 tracks, no podcasts) are looked up on YouTube by artist + title
 - `!m playnext` (`pn`, `next`) `<url-or-query>` — add a single track to the front of the queue
 - `!m soundcloud` (`sc`) `<query>` — play the first SoundCloud result that is available in full
+- `!m file` `[next] <words>` — add a track or folder of [your own music](#your-own-music); `!m file <n>` picks from the list
+- `!m files` `[folder words] [page]` — list the music folder
 - `!m radio` `<url>` — play an internet radio stream (also `.pls` / `.m3u` / HLS) until `skip` or `stop`; queued like a track. Only public addresses are allowed
 - `!m search` (`sr`, `find`) `<query>` — list the top 5 YouTube results; then `!m play <n>` or `!m playnext <n>` (for 5 minutes)
 - `!m queue` (`q`) — show queue with ETA, and the playlist tracks not loaded yet
@@ -272,6 +292,8 @@ The bot reacts to some of its own messages; anybody in the room can click those 
 | Search results | 1️⃣–5️⃣ play that result (for 5 minutes) |
 | Queue (more than 10 tracks) | ◀️ ▶️ turn the page |
 | Added to the queue | ❌ remove that track |
+| `!m file` hits | 1️⃣–5️⃣ add that one (for 5 minutes) |
+| `!m files` (more than 10 entries) | ◀️ ▶️ turn the page |
 
 Buttons under older messages stay visible but do nothing. In encrypted rooms the picture and the messages are encrypted; reactions (the emoji) are not, as with Element's own.
 
@@ -289,6 +311,8 @@ Every setting is listed with its default in [`config/config.example.toml`](confi
 | `audio.volume_percent` | `100` | Start volume, 0–200 (logarithmic up to 100) |
 | `audio.ytdlp_auto_update` | `true` | Download newer yt-dlp releases into `data/yt-dlp/` (checked at start and daily, checksum verified) |
 | `audio.soundcloud_fallback` | `true` | A text `play` that fails on YouTube tries SoundCloud once |
+| `library.enabled` | `true` | [Your own music](#your-own-music) (env `LIBRARY_ENABLED`) |
+| `library.music_dir` | `"music"` | The folder with it; relative to the bot's folder (env `MUSIC_DIR`) |
 | `ui.cover` | `"large"` | Picture in "now playing": `large`, `small` or `none` |
 | `ui.reaction_buttons` | `true` | [Buttons](#buttons) under the bot's messages |
 | `audio.ytdlp_cookies_file` | unset | Cookies for yt-dlp when YouTube asks to sign in (see [Troubleshooting](#troubleshooting)) |

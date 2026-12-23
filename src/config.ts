@@ -57,7 +57,7 @@ export const DEFAULTS = {
   leaveWhenAloneSeconds: 60.0, resumeWhenBackMinutes: 30, workerLogMaxBytes: 2_000_000, workerLogBackups: 5, playlistMaxTracks: 50,
   playlistConcurrency: 4, logLevel: "INFO", logFile: "logs/musicbot.log", cleanEnabled: true,
   cleanFile: "logs/musicbot.clean.log", cleanFilterNoise: true, logMaxBytes: 2_000_000, logBackups: 5,
-  showProgressMessages: false, richFormatting: false, quietMode: true,
+  showProgressMessages: false, richFormatting: false, quietMode: true, libraryEnabled: true, musicDir: "music",
 };
 
 export function defaultsText(): string {
@@ -120,6 +120,8 @@ export function defaultsText(): string {
     `ui.quiet_mode = ${d.quietMode}`,
     `ui.cover = ${d.cover}`,
     `ui.reaction_buttons = ${d.reactionButtons}`,
+    `library.enabled = ${d.libraryEnabled}`,
+    `library.music_dir = ${d.musicDir}`,
     `audio.cache_max_bytes minimum in size_lru mode = ${MIN_AUDIO_CACHE_MAX_BYTES} (200MB)`,
   ].join("\n");
 }
@@ -300,6 +302,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, dataDir: string
     COVER: choice(strOr("COVER", "ui", "cover", d.cover), ["large", "small", "none"], "COVER/ui.cover must be one of: large, small, none"),
     REACTION_BUTTONS: bool("REACTION_BUTTONS", "ui", "reaction_buttons", d.reactionButtons),
     PROXY: str("PROXY", "audio", "proxy", d.proxy),
+    LIBRARY_ENABLED: bool("LIBRARY_ENABLED", "library", "enabled", d.libraryEnabled),
+    MUSIC_DIR: rooted(tidy(expandUser(strOr("MUSIC_DIR", "library", "music_dir", d.musicDir)))),
   };
   if (config.VOLUME_PERCENT > 200) throw new ConfigError("VOLUME_PERCENT/audio.volume_percent must be between 0 and 200");
   if (playlistMaxTracks < 1) throw new ConfigError("PLAYLIST_MAX_TRACKS_PER_REQUEST/playlist.max_tracks_per_request must be >= 1");

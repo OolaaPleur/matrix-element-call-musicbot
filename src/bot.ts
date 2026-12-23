@@ -1,13 +1,14 @@
 // The music bot: commands, the rooms' players, chat messages and scrobbler events (port of bot.py).
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, existsSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { CancelledError, Mutex, Task, settledWithin, sleep, withTimeout, WorkQueue } from "./aio.ts";
 import { Actions, type ActionResult, type Failure, type Notice, type Played } from "./actions.ts";
 import { AudioQueue, which } from "./audio_queue.ts";
 import { CallWorkerHost, type CallHandle } from "./call_worker.ts";
 import { DATA_DIR, ROOT, defaultsText, fromRoot, type Config } from "./config.ts";
 import { Translations } from "./i18n.ts";
+import { MusicLibrary, cleanText, type Hit } from "./library.ts";
 import { errText, makeLogger } from "./log.ts";
 import { GuardProxy } from "./netguard.ts";
 import type { MatrixPort, RawEvent, RoomEventMeta } from "./matrix.ts";
@@ -29,6 +30,8 @@ const QUEUE_PAGE = 10;
 const PLAYED_MAX = 50; // per room, for `prev`
 const PROGRESS_CELLS = 12;
 const SEARCH_RESULTS_TTL = 300;
+const FILE_RESULTS = 5;
+const FILES_PAGE = 10;
 const EMIT_YIELD_MAX_MS = 15_000; // scrobbler events wait at most this long for chat replies
 const EMIT_SEND_TIMEOUT_MS = 120_000;
 const EMIT_DRAIN_MS = 10_000; // on shutdown
@@ -45,7 +48,7 @@ const COMMANDS = new Set([
   "help", "config", "defaults", "join", "leave", "play", "playnext", "search", "remove", "lang", "queue", "nowplaying",
   "diag", "audio", "normalize", "fadein", "volume", "history", "save", "queues", "deletequeue", "renamequeue", "load",
   "skip", "loop", "shuffle", "pause", "resume", "stop", "status", "seek", "clear", "radio", "soundcloud",
-  "prev", "jump", "move",
+  "prev", "jump", "move", "file", "files",
 ]);
 
 const ALIASES = new Map(Object.entries({
@@ -161,6 +164,8 @@ export class IntegratedBot {
   readonly savedQueues: SavedQueueStore;
   readonly translations: Translations;
   readonly workerHost: CallWorkerHost;
+  /** the music folder */
+  readonly music: MusicLibrary;
   /** messages with covers and buttons */
   readonly panels: Panels;
   /** what commands (and later the web page) do to a call */
@@ -209,6 +214,8 @@ export class IntegratedBot {
   private stateWrittenAt = 0;
   // room id -> the last `search`'s result URLs, for `play <n>`
   private readonly searchResults = new Map<string, { at: number; urls: string[] }>();
+  // room id -> the last `file`'s hits, for `file <n>`
+  private readonly fileResults = new Map<string, { at: number; hits: Hit[]; front: boolean }>();
   private readonly roomLanguages: Map<string, string>;
   private readonly roomLanguagesFile: string;
 
@@ -240,6 +247,8 @@ export class IntegratedBot {
     this.library.inUseTracks = () => [...this.players.values()].flatMap((p) => p.tracks.tracks());
 
     const data = (name: string): string => join(this.dataDir, name);
+    this.music = new MusicLibrary(config.MUSIC_DIR, data("library.json"), [config.AUDIO_DIR, this.dataDir],
+      config.LIBRARY_ENABLED);
     this.workerE2ee = config.WORKER_E2EE_MODE === "true" ||
       (config.WORKER_E2EE_MODE === "auto" && existsSync(data("worker_device.json")));
     log.info(`Call audio E2EE: ${this.workerE2ee ? "on" : "off"} (worker.e2ee = ${config.WORKER_E2EE_MODE}` +
@@ -335,6 +344,17 @@ export class IntegratedBot {
         if (!player || player.tracks.current !== post.track || this.callRoomFor(post.roomId) !== post.roomId) return;
         if (is(PAUSE)) return run(player.pausedAt !== null ? "resume" : "pause");
         return run(is(SKIP) ? "skip" : "loop");
+      }
+      case "filepick": {
+        const hit = post.picks?.[DIGITS.findIndex(is)];
+        if (hit) await this.pickFile(post.roomId, hit, post.front ?? false);
+        return;
+      }
+      case "files": {
+        const page = this.filesText(post.roomId, post.folder ?? "", (post.page ?? 0) + (is(NEXT) ? 1 : -1));
+        post.page = page.page;
+        this.panels.edit(post.roomId, post.eventId!, page.text);
+        return;
       }
       case "search": {
         const url = post.urls?.[DIGITS.findIndex(is)];
@@ -742,6 +762,7 @@ export class IntegratedBot {
       `Stream retry to file on fail: ${onoff(c.STREAM_RETRY_TO_FILE_ON_FAIL)}`,
       `SoundCloud fallback: ${onoff(c.SOUNDCLOUD_FALLBACK)}`,
       `yt-dlp auto-update: ${onoff(c.YTDLP_AUTO_UPDATE)}`,
+      `Music folder: ${c.LIBRARY_ENABLED ? c.MUSIC_DIR : "Off"}`,
       `Cover: ${c.COVER}`,
       `Reaction buttons: ${onoff(c.REACTION_BUTTONS)}`,
       `Skip cooldown: ${s(c.SKIP_COOLDOWN_SECONDS)}`,
@@ -1003,6 +1024,10 @@ export class IntegratedBot {
       case "soundcloud":
         if (!args) return reply("usage_soundcloud", { prefix });
         return this.sayPlayed(room, await this.actions.soundcloud(this.callRoomFor(room), args, this.notice(room)));
+      case "file":
+        return this.findFile(room, args);
+      case "files":
+        return this.showFiles(room, args);
       case "queue":
         return this.showQueue(room);
       case "move": {
@@ -1232,6 +1257,88 @@ export class IntegratedBot {
     }
   }
 
+  // ── the music folder ──────────────────────────────────────────────────────
+
+  /** The folder as people know it: relative to the bot's, if it is inside. */
+  private musicFolderName(): string {
+    const inside = relative(ROOT, this.config.MUSIC_DIR);
+    return inside && !inside.startsWith("..") ? `${inside}/` : this.config.MUSIC_DIR;
+  }
+
+  /** Read the folder if due. False (and a message): there is nothing to look through. */
+  private async musicReady(room: string): Promise<boolean> {
+    if (!this.config.LIBRARY_ENABLED) {
+      this.sendMessage(room, this.t(room, "library_off"));
+      return false;
+    }
+    const complete = await this.music.refresh();
+    if (this.music.size) return true;
+    this.sendMessage(room, this.t(room, complete ? "library_empty" : "library_scanning", { folder: this.musicFolderName() }));
+    return false;
+  }
+
+  private hitLine(hit: Hit): string {
+    if (hit.kind === "folder") return `📁 ${cleanText(hit.path)}`;
+    const t = this.music.get(hit.path)!;
+    return formatTrackLine("🎵 ", { title: t.title, artist: t.artist, track: t.title, duration: t.duration });
+  }
+
+  /** `file [next] <words>` or `file [next] <n>` after a list. */
+  private async findFile(room: string, args: string): Promise<void> {
+    let words = args.trim(), front = false;
+    const next = /^next(?:\s+|$)/i.exec(words);
+    if (next) [front, words] = [true, words.slice(next[0].length)];
+    if (!words) return this.sendMessage(room, this.t(room, "usage_file", { prefix: this.prefix }));
+    if (!(await this.musicReady(room))) return;
+
+    const earlier = this.fileResults.get(room);
+    if (/^\d+$/.test(words) && earlier && now() - earlier.at <= SEARCH_RESULTS_TTL) {
+      const hit = earlier.hits[Number(words) - 1];
+      if (hit) return this.pickFile(room, hit, front || earlier.front);
+    }
+    const hits = this.music.search(words, FILE_RESULTS);
+    if (!hits.length) {
+      const complete = await this.music.refresh(0);
+      return this.sendMessage(room, this.t(room, complete ? "no_results_found" : "library_scanning"));
+    }
+    if (hits.length === 1) return this.pickFile(room, hits[0]!, front);
+    this.fileResults.set(room, { at: now(), hits, front });
+    const lines = [`🔎 ${words}`, "", ...hits.map((hit, i) => `${i + 1}. ${this.hitLine(hit)}`)];
+    lines.push("", this.t(room, "file_pick_hint", { prefix: this.prefix, minutes: Math.floor(SEARCH_RESULTS_TTL / 60) }));
+    this.panels.send(room, lines.join("\n"), { kind: "filepick", picks: hits, front, buttons: DIGITS.slice(0, hits.length) }, SEARCH_RESULTS_TTL);
+  }
+
+  private async pickFile(room: string, hit: Hit, front: boolean): Promise<void> {
+    this.sayPlayed(room, await this.actions.addLocal(this.callRoomFor(room), hit, { front }));
+    this.stateChanged();
+  }
+
+  /** `files [folder words] [page]` */
+  private async showFiles(room: string, args: string): Promise<void> {
+    const words = args.split(/\s+/).filter(Boolean);
+    // A trailing number of up to three digits is the page (four are a year in a folder's name).
+    const page = /^\d{1,3}$/.test(words.at(-1) ?? "") ? Number(words.pop()) : 1;
+    if (!(await this.musicReady(room))) return;
+    const folder = words.length ? this.music.findFolders(words.join(" "))[0] : "";
+    if (folder === undefined) return this.sendMessage(room, this.t(room, "no_such_folder"));
+    const shown = this.filesText(room, folder, page - 1);
+    this.panels.send(room, shown.text, { kind: "files", folder, page: shown.page, buttons: shown.pages > 1 ? [PREVIOUS, NEXT] : [] });
+  }
+
+  private filesText(room: string, folder: string, wanted: number): { text: string; page: number; pages: number } {
+    const { folders, tracks } = this.music.list(folder);
+    const entries = [
+      ...folders.map((f) => `📁 ${cleanText(f.path.slice(folder ? folder.length + 1 : 0))} (${f.count})`),
+      ...tracks.map((t) => this.hitLine({ kind: "track", path: t.path })),
+    ];
+    const pages = Math.max(1, Math.ceil(entries.length / FILES_PAGE));
+    const page = Math.min(Math.max(0, wanted), pages - 1);
+    const lines = [`📂 ${cleanText(folder) || this.musicFolderName()}`, "", ...entries.slice(page * FILES_PAGE, (page + 1) * FILES_PAGE)];
+    lines.push("", this.t(room, "files_hint", { prefix: this.prefix }));
+    if (pages > 1) lines.push(this.t(room, "queue_page", { page: page + 1, pages }));
+    return { text: lines.join("\n"), page, pages };
+  }
+
   private showQueue(room: string): void {
     const { text, page, pages } = this.queueText(room, 0);
     this.panels.send(room, text, { kind: "queue", page, buttons: pages > 1 ? [PREVIOUS, NEXT] : [] });
@@ -1318,6 +1425,11 @@ export class IntegratedBot {
       ];
       if (played.next) lines.push(t("up_next", { title: played.next }));
       this.panels.send(room, lines.join("\n"), { kind: "added", track: played.track, buttons: [REMOVE] });
+    } else if (played.kind === "folder") {
+      const summary = [t(played.front ? "folder_queued_next" : "folder_queued", { name: played.name, count: played.count })];
+      if (played.skippedExisting) summary.push(t("playlist_skipped_queued", { count: played.skippedExisting }));
+      if (played.overLimit) summary.push(t("playlist_skipped_limit", { limit: played.limit, count: played.overLimit }));
+      this.sendMessage(room, summary.join("\n"));
     } else if (played.kind === "playlist") {
       const summary = [t("playlist_loaded", { name: played.name, count: played.count })];
       if (played.skippedExisting) summary.push(t("playlist_skipped_queued", { count: played.skippedExisting }));
@@ -1397,6 +1509,7 @@ export class IntegratedBot {
     await this.seedCallParticipants();
     this.rejoinSaved();
     this.ytdlp.start(); // in the background: start-up never waits for it
+    if (this.config.LIBRARY_ENABLED) this.trackTask(this.music.refresh(0));
     log.info("Bot ready");
   }
 
@@ -1409,6 +1522,7 @@ export class IntegratedBot {
     this.stateClosed = true;
     this.closing.abort();
     this.ytdlp.stop();
+    this.music.close();
     this.watchdog?.cancel();
     for (const player of this.players.values()) player.shutdown();
     await this.panels.shutdown();

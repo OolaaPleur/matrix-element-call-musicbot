@@ -17,7 +17,7 @@ export function testConfig(dir: string, toml: string, env: Record<string, string
   const file = join(dir, "config.toml");
   writeFileSync(file, toml);
   return loadConfig({
-    CONFIG_FILE: file, AUDIO_DIR: join(dir, "audio"), SAVED_QUEUES_FILE: join(dir, "data", "saved_queues.json"), ...env,
+    CONFIG_FILE: file, AUDIO_DIR: join(dir, "audio"), MUSIC_DIR: join(dir, "music"), SAVED_QUEUES_FILE: join(dir, "data", "saved_queues.json"), ...env,
   }, join(dir, "data"));
 }
 

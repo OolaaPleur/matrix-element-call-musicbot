@@ -90,6 +90,13 @@ log_backups = 5
 max_tracks_per_request = 50
 background_load_concurrency = 4
 
+[library]
+# Your own music files (mp3 flac ogg opus m4a aac wav wma aiff alac mka, any depth):
+# "!m file <words>" adds them, "!m files" lists them. The bot only reads the folder.
+# (env LIBRARY_ENABLED, MUSIC_DIR; a relative path is relative to the bot directory)
+enabled = true
+music_dir = "music"
+
 [logging]
 # DEBUG | INFO | WARNING | ERROR; the LOG_LEVEL environment variable overrides it
 level = "INFO"

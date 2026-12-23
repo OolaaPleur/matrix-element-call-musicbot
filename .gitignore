@@ -15,3 +15,6 @@ systemd/
 venv/
 __pycache__/
 *.pyc
+# your own music
+music/*
+!music/.gitkeep

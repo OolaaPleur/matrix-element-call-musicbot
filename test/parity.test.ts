@@ -63,9 +63,9 @@ const VALUES = [
 
 // What 2.1 changed on purpose: the help lines for the new commands. Undone here, so everything else in
 // those texts is still compared.
-const NEW_HELP_LINES = / \((seek|sk|clear|cl|soundcloud|sc)\) | radio <|^\S+ (prev|jump|move) |^(Reactions under my messages|Реакции под моими)/;
+const NEW_HELP_LINES = / \((seek|sk|clear|cl|soundcloud|sc)\) | radio <|^\S+ (prev|jump|move|file|files) |^(Reactions under my messages|Реакции под моими)/;
 // ... and the lines `config` and `defaults` got for the new settings.
-const NEW_SETTING_LINES = /^(worker\.resume_when_back_minutes|Resume when someone is back|audio\.soundcloud_fallback|SoundCloud fallback|audio\.ytdlp_auto_update|yt-dlp auto-update|ui\.cover|ui\.reaction_buttons|Cover:|Reaction buttons:)/;
+const NEW_SETTING_LINES = /^(worker\.resume_when_back_minutes|Resume when someone is back|audio\.soundcloud_fallback|SoundCloud fallback|audio\.ytdlp_auto_update|yt-dlp auto-update|ui\.cover|ui\.reaction_buttons|library\.enabled|library\.music_dir|Music folder:|Cover:|Reaction buttons:)/;
 const LOOP_HELP: [RegExp, string][] = [
   [/^(.*loop \(lp\)) \[queue\|off\] - repeat the track \(toggle\) or the whole queue$/m, "$1 - toggle loop mode"],
   [/^(.*loop \(lp\)) \[queue\|off\] — повтор трека \(вкл\/выкл\) или всей очереди$/m, "$1 — повтор текущего трека вкл/выкл"],
