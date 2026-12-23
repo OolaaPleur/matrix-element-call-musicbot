@@ -10,10 +10,10 @@ services:
     environment:
       - CONFIG_FILE=/app/config/config.toml
     volumes:
-      - ./config:/app/config:ro,Z   # Z: SELinux label (Fedora/RHEL); ignored elsewhere
-      - musicbot_logs:/app/logs
-      - musicbot_data:/app/data
-      - musicbot_cache:/app/cache
+      - ./config:/app/config:ro,z   # z: SELinux label (Fedora/RHEL); ignored elsewhere
+      - musicbot_logs:/app/logs:z
+      - musicbot_data:/app/data:z
+      - musicbot_cache:/app/cache:z
 
 # Fixed names: the same whatever the clone's folder is called (compose would
 # otherwise prefix them with it), and what the README calls them.
