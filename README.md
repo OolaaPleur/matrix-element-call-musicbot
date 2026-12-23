@@ -19,6 +19,7 @@ Related projects:
 - [Features](#features)
 - [Install](#install)
 - [Your own music](#your-own-music)
+- [Web player](#web-player)
 - [Upgrading from the Python version](#upgrading-from-the-python-version) · [from 2.0](#upgrading-from-20)
 - [Commands](#commands)
 - [Configuration](#configuration)
@@ -35,6 +36,7 @@ Related projects:
 - YouTube links, search, playlists and channels; Spotify links looked up on YouTube
 - SoundCloud search (also the stand-in when YouTube fails) and internet radio
 - [Your own music files](#your-own-music) from a folder
+- Optional [web player](#web-player) for the call, a link away
 - Queue with ETA, play-next, previous, jump, move, seek, shuffle, track or queue loop, history and saved queues
 - Cover in the "now playing" message, and reactions under the bot's messages that work as buttons
 - Pauses when everyone leaves the call and comes back when someone joins, also after a restart
@@ -147,6 +149,57 @@ Then in the room:
 
 A folder adds all its tracks, subfolders included, in album order (disc, track number, file name), up to `playlist.max_tracks_per_request`. Covers come from the file, else from `cover`, `folder`, `front` or `album` (`.jpg`, `.png`, `.webp`) beside it. New and removed files are noticed without a restart.
 
+## Web player
+
+An optional page to control the music of a call from a browser, on a desktop or a phone: search and links, the queue with drag and drop, your own music, saved queues, history, cover, position and volume. The page plays no sound itself; the music stays in the call. It is **off by default**.
+
+In `config/config.toml`:
+
+```toml
+[web]
+enabled = true
+public_url = "https://music.example.org"   # the address people will open
+```
+
+When the bot joins a call it posts one message with a link to that call's page. `!m web` shows the link again, `!m web new` replaces it. A link stops working after `link_hours` (24), when somebody sends the bot away (`leave`, also from the page), or when the bot left an empty call and nobody came back within `resume_when_back_minutes`. Each call room has its own link, which gives access to that room only.
+
+> **Whoever has the link controls the music in that room until the link expires**: there are no accounts or passwords. Everybody in the room sees the message, and can pass it on. With `uploads = true` they can also put files on your machine (into the bot's `data/uploads/`, up to `upload_total_mb`). Use HTTPS, and give the link only to people you would let touch the music.
+
+The bot speaks plain HTTP and listens on `127.0.0.1:8095` only. To reach it from elsewhere put a web server with a certificate in front.
+
+**With Docker** set `listen = "0.0.0.0"` (inside the container) and uncomment the `ports` lines in `docker-compose.yml`, which publish it on the machine's own `127.0.0.1` only. **Without Docker** leave `listen` as it is.
+
+[Caddy](https://caddyserver.com) (gets the certificate by itself):
+
+```
+music.example.org {
+    reverse_proxy 127.0.0.1:8095 {
+        flush_interval -1
+    }
+}
+```
+
+nginx, inside the `server { listen 443 ssl; … }` block of your site:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8095;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    client_max_body_size 100m;        # as large as web.upload_max_mb
+    proxy_request_buffering off;
+}
+location /api/events {
+    proxy_pass http://127.0.0.1:8095;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_buffering off;              # the page's live updates
+    proxy_read_timeout 1h;
+}
+```
+
+The page also works under a path (`public_url = "https://example.org/music"`) if the web server strips it (Caddy `handle_path /music/*`, nginx `location /music/ { proxy_pass http://127.0.0.1:8095/; }`, and the same for `/music/api/events`). The token is in the part of the link after `#`, which browsers don't send, so it doesn't show up in the web server's logs.
+
+Uploads (`uploads = true`) take the audio formats of [your own music](#your-own-music), are checked with ffprobe, never overwrite anything, and appear in the library as the folder "Uploads", in the chat too. The page can't delete them: remove files from `data/uploads/` yourself (with Docker: in the `musicbot_data` volume).
+
 ## Upgrading from 2.0
 
 Update as usual; nothing has to be changed. These are new and **on by default** (each can be turned off in `config/config.toml`, see [Configuration](#configuration)):
@@ -222,6 +275,7 @@ The ones you need most:
 | `!m search <query>` | List 5 results, then `!m play <n>` |
 | `!m queue` | Show the queue with ETA |
 | `!m radio <url>` · `!m sc <query>` | Internet radio; play from SoundCloud |
+| `!m web` | The link to the [web player](#web-player) |
 | `!m file <words>` · `!m files` | [Your own music](#your-own-music): add it, list it |
 | `!m skip` · `!m pause` · `!m stop` | Skip, pause/resume, stop and clear the queue |
 | `!m volume <0-200>` | Playback volume |
@@ -236,6 +290,7 @@ The ones you need most:
 - `!m help` (`h`) — show this help
 - `!m join` (`j`) — join Element Call in this room
 - `!m leave` (`lv`) — leave this room's Element Call
+- `!m web` `[new]` — the link to the call's [web player](#web-player); `new` replaces it
 - `!m play` (`p`) `<url-or-query>` — add track and auto-join call if needed
   - Spotify links (tracks, albums, playlists, artists; first 100 tracks, no podcasts) are looked up on YouTube by artist + title
 - `!m playnext` (`pn`, `next`) `<url-or-query>` — add a single track to the front of the queue

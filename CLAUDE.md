@@ -35,7 +35,7 @@ Exit codes: 0 clean stop; **78** = not set up / bad config / access token reject
 - the throwaway Synapse for `e2e` and `migration`: `podman start navi-ts-synapse` (127.0.0.1:18008, registration shared secret in `test/helpers/synapse.ts`), stop it afterwards;
 - a Python environment with the old bot's dependencies for `parity` and `migration` (`PY_BIN`, default `../musicbot-pyvenv/bin/python`; the old code is taken from git, `PY_REF` = 0b18e10). Without it they skip.
 
-`npm run test:unit` (what CI runs) needs none of these: unit, SDK boundary, call worker host, worker host with the bot, multi-room, commands, come-back, the worker's `play` (real `join_call.js` with stubbed LiveKit, real ffmpeg), radio, yt-dlp update, panels. `test/e2e_buttons.test.ts` (covers and buttons) needs the Synapse like `e2e`. Tests use a fake call worker (`test/fakeproj/`) and a fake yt-dlp (`test/fakebin/`): never a real homeserver, LiveKit, YouTube, SoundCloud, GitHub or Spotify. Loopback is let through the address check only by code (`netguard.tunables`; `test/helpers/allow_loopback.mjs` preloads it into a bot process).
+`npm run test:unit` (what CI runs) needs none of these: unit, SDK boundary, call worker host, worker host with the bot, multi-room, commands, come-back, the worker's `play` (real `join_call.js` with stubbed LiveKit, real ffmpeg), radio, yt-dlp update, panels, waiting tracks, music folder, web player. `test/e2e_buttons.test.ts` (covers and buttons) needs the Synapse like `e2e`. Tests use a fake call worker (`test/fakeproj/`) and a fake yt-dlp (`test/fakebin/`): never a real homeserver, LiveKit, YouTube, SoundCloud, GitHub or Spotify. Loopback is let through the address check only by code (`netguard.tunables`; `test/helpers/allow_loopback.mjs` preloads it into a bot process).
 
 ## Architecture
 
@@ -44,7 +44,7 @@ Exit codes: 0 clean stop; **78** = not set up / bad config / access token reject
 - **asyncio → Node** (`src/aio.ts`): `Task` (AbortController; `cancel()`), `Mutex`, `AsyncQueue`, `sleep(ms, signal)`, `withTimeout`. Cancellation is cooperative: every wait that may be cancelled must take the signal; code between awaits can't be interrupted
 - `src/pycompat.ts` keeps Python's behaviour where files or output depend on it (URL parsing and therefore cache file names, round-half-even, JSON escaping)
 - Listens for messages starting with the configured prefix (`!m` by default) and dispatches to handlers in `command()`; command keys are bare words (`"play"`, `"skip"`, etc.) and aliases map short forms (`"p"` → `"play"`)
-- What a command does to a call lives in `src/actions.ts` (`bot.actions`): each action takes the call room, does its locking, cooldown and call limit, sends no reply and returns data or a translation key + values; the `case` in `bot.command()` turns that into the chat message (the web page will call the same actions). What belongs to a track ("now playing", join messages) is still said by its `RoomPlayer`
+- What a command does to a call lives in `src/actions.ts` (`bot.actions`): each action takes the call room, does its locking, cooldown and call limit, sends no reply and returns data or a translation key + values; the `case` in `bot.command()` turns that into the chat message (the web page calls the same actions). What belongs to a track ("now playing", join messages) is still said by its `RoomPlayer`
 - Each command runs in its own task (`runCommand`): a long `play` download doesn't hold up syncing (so `skip`/`stop` get through), and an exception replies "❌ Command failed". `play`, `load` and `clear` are serialized per room by `RoomPlayer.playRequestLock`; queue changes take its `playbackLock`
 - Start-up order: `matrix.prepare()` (crypto, device keys), cross-signing, then the first sync (`bot.start(beforeSync)`)
 - Volume is logarithmic since 2026-11-25 (`volumePercentToGain` in `join_call.js`: gain = (p/100)² up to 100%, linear above, 200% = +6 dB); live `volume_percent` raised 80 → 90 to sound the same.
@@ -81,9 +81,16 @@ Exit codes: 0 clean stop; **78** = not set up / bad config / access token reject
 - `soundcloud` / `soundcloud_fallback`: flat `scsearch5`, first hit that resolves without a preview format
 
 ### Music folder (`src/library.ts`, `[library]`)
-- `bot.music` (not `bot.library`, which is the download cache): index of `music_dir` in `data/library.json` (path + size + mtime), ffprobe 2 at a time in the background, rescanned when a command asks and the last scan is older than 30 s. Read only. A file is addressed by its index entry, and `realpath` must stay inside the folder; the folder may not overlap `data/` or the audio cache. ffprobe/ffmpeg get `file:` and a demuxer whitelist
+- `bot.music` (not `bot.library`, which is the download cache): index of `music_dir` in `data/library.json` (path + size + mtime), ffprobe 2 at a time in the background, rescanned when a command asks and the last scan is older than 30 s. Read only. A file is addressed by its index entry, and `realpath` must stay inside the folder; the folder may not overlap `data/` or the audio cache (the uploads folder, inside `data/`, is a second root of its own). ffprobe/ffmpeg get `file:` and a demuxer whitelist
 - Tracks have `source_url = local:<relative path>`; `isLocal` keeps them out of the cache (`maybeDeleteTrackFile`), of yt-dlp and of the shuffle pool. They are looked up again every time they are played; gone ones are passed over in `advance` / `syncCurrentTrack` with one message
 - `thumbnail` of such a track is its `local:` URL: `Panels` asks `music.cover()` (embedded picture, else cover/folder/front/album image) instead of fetching
+
+### Web player (`src/web.ts`, `src/web_auth.ts`, `web/`, `[web]`, off by default)
+- `bot.web` (`WebPlayer`): `node:http` server with a fixed set of static files (read at start), `/strings.json` (the `web_ui_*` keys of every locale), a JSON API and `GET /api/events`, a stream the page reads with `fetch`. It acts through `bot.actions` only; queue and history items have ids (per process, per `Track` object), and actions name those, so that two people at once hit the right track (gone = 409). State is pushed when `stateChanged()` is called, and a 1 s tick catches the rest; a playing track's running position alone sends nothing
+- `WebLinks.authorize(request)` is the one place that decides who gets in: a bearer token per call room, stored as SHA-256 in `data/web_links.json`, the plain one only in memory (posted on joining, repeated by `web`). A link dies after `link_hours`, on a person's `leave` (or `stop` while away), when the wait after leaving an empty call runs out, and when the bot leaves the room. Never log a token or a link
+- Requests are a stranger's: errors are translated keys without log details or paths (`refusal()`), covers are asked for by an HMAC id per room (fetched through `cover.ts` and its address check), 64 KB bodies, strict CSP (so no inline script or style in `web/`), all names go into the page with `textContent`
+- Uploads (`uploads = true`): one file per request into `data/uploads/`, written under a hidden name, checked with ffprobe, then hard-linked to its cleaned name (never overwrites). The library has that folder as a second root under the index prefix `@uploads`, shown translated (`uploads_folder`)
+- The page: plain ES module, no build step, nothing from outside. Texts in `locales/*.toml`
 
 ### yt-dlp (`src/ytdlp.ts`)
 - `YtDlp.command()` is the one resolver: the newer of the data copy and the one on PATH. Updates: latest GitHub release, `SHA2-256SUMS`, `--version`, then `data/yt-dlp/yt-dlp`; it runs from `data/yt-dlp/versions/<v>/` so a download in progress keeps its file
@@ -155,7 +162,7 @@ Exit codes: 0 clean stop; **78** = not set up / bad config / access token reject
 - `data/credentials.json` — account and owners
 - `data/cross_signing_keys.json` — cross-signing private keys (0600)
 - `data/worker_device.json`, `data/worker_crypto_store.v8` — the call worker's own device and its crypto store
-- `data/saved_queues.json`, `data/room_languages.json`, `data/playback_state.json`, `data/library.json`, `data/yt-dlp/`
+- `data/saved_queues.json`, `data/room_languages.json`, `data/playback_state.json`, `data/library.json`, `data/web_links.json`, `data/uploads/`, `data/yt-dlp/`
 - `data/crypto_store/`, `data/device_id` — left by the Python version, unused
 - `logs/` — rotating log files; `musicbot.clean.log` filters MatrixRTC noise
 - `call_worker/call_worker.log` — Node.js worker log
