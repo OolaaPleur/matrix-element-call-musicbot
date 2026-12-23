@@ -899,6 +899,7 @@ export class TrackQueue {
   static fill(track: Track, loaded: Downloaded): void {
     delete track.unloaded;
     delete track.batch;
+    delete track.shown;
     Object.assign(track, TrackQueue.entry(loaded));
   }
 

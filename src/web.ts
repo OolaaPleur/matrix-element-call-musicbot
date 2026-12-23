@@ -346,11 +346,12 @@ export class WebPlayer {
     const tagged = Boolean(track.artist && track.track);
     return {
       id: this.id(track),
-      title: cleanText(String((tagged ? track.track : track.title) || displayTitle(track) || track.source_url || "")),
+      title: cleanText(String(track.shown || (tagged ? track.track : track.title) || displayTitle(track) || track.source_url || "")),
       artist: cleanText(String(track.artist || (track.title === track.source_url ? "" : track.channel || track.uploader) || "")),
       album: cleanText(String(track.album || "")),
       duration: track.duration ?? null,
-      cover: this.coverId(roomId, track.thumbnail ?? (local ? undefined : youtubeThumbnail(track.source_url))),
+      // A file that waits to be loaded is asked for its picture by its name already.
+      cover: this.coverId(roomId, track.thumbnail ?? (local ? (track.unloaded ? track.source_url! : undefined) : youtubeThumbnail(track.source_url))),
       radio: Boolean(track.radio),
       local,
       unloaded: Boolean(track.unloaded),

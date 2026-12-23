@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Music remote</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="app.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <div id="app" hidden>
+    <header>
+      <img src="icon.svg" alt="" width="32" height="32">
+      <div class="where">
+        <h1 id="room"></h1>
+        <p id="status" class="muted"></p>
+      </div>
+      <button type="button" class="icon" id="menu-button" data-icon="more" data-label="more" aria-haspopup="menu"></button>
+    </header>
+    <p id="banner" class="banner" role="status" hidden></p>
+
+    <nav id="tabs" role="tablist">
+      <button type="button" role="tab" data-tab="search" data-icon="search"><span data-text="search_tab"></span></button>
+      <button type="button" role="tab" data-tab="queue" data-icon="queue"><span data-text="queue_tab"></span></button>
+      <button type="button" role="tab" data-tab="music" data-icon="folder"><span data-text="music_tab"></span></button>
+      <button type="button" role="tab" data-tab="playlists" data-icon="playlist"><span data-text="playlists_tab"></span></button>
+      <button type="button" role="tab" data-tab="history" data-icon="history"><span data-text="history_tab"></span></button>
+    </nav>
+
+    <main>
+      <section id="tab-search" role="tabpanel">
+        <form id="search-form" class="field">
+          <input id="search-input" type="search" autocomplete="off" enterkeyhint="search" data-placeholder="search_placeholder" data-label="search_placeholder">
+          <button type="submit" class="primary" data-text="search_button"></button>
+        </form>
+        <p class="hint muted" data-text="search_hint"></p>
+        <div id="link-card" class="card" hidden>
+          <p id="link-text" class="clip"></p>
+          <div class="row-actions">
+            <button type="button" data-when="now" data-text="now"></button>
+            <button type="button" data-when="next" data-text="next"></button>
+            <button type="button" class="primary" data-when="end" data-text="end"></button>
+          </div>
+        </div>
+        <p id="search-note" class="note muted" hidden></p>
+        <ul id="results" class="list"></ul>
+      </section>
+
+      <section id="tab-music" role="tabpanel" hidden>
+        <form id="filter-form" class="field">
+          <input id="filter-input" type="search" autocomplete="off" data-placeholder="filter" data-label="filter">
+        </form>
+        <div class="section-head">
+          <button type="button" class="icon" id="folder-back" data-icon="back" data-label="back" hidden></button>
+          <h2 id="folder-name" class="clip"></h2>
+          <button type="button" id="play-all" data-text="play_all"></button>
+          <button type="button" id="shuffle-all" data-text="shuffle_all"></button>
+          <button type="button" id="upload-button" data-text="upload" hidden></button>
+          <input type="file" id="upload-input" accept="audio/*" multiple hidden>
+        </div>
+        <div id="uploads" aria-live="polite"></div>
+        <p id="music-note" class="note muted" hidden></p>
+        <ul id="music-list" class="list"></ul>
+      </section>
+
+      <section id="tab-playlists" role="tabpanel" hidden>
+        <form id="save-form" class="field">
+          <input id="save-name" maxlength="100" autocomplete="off" data-placeholder="save_queue" data-label="save_queue">
+          <button type="submit" class="primary" data-text="save"></button>
+        </form>
+        <p id="playlists-note" class="note muted" hidden></p>
+        <ul id="playlists" class="list"></ul>
+      </section>
+
+      <section id="tab-history" role="tabpanel" hidden>
+        <p id="history-note" class="note muted" data-text="history_empty" hidden></p>
+        <ul id="history" class="list"></ul>
+      </section>
+    </main>
+
+    <aside id="tab-queue" role="tabpanel" data-label="queue_title">
+      <div class="section-head">
+        <h2 data-text="queue_title"></h2>
+        <span id="queue-count" class="muted"></span>
+        <button type="button" id="clear" data-text="clear"></button>
+      </div>
+      <p id="queue-note" class="note muted" data-text="queue_empty" hidden></p>
+      <ol id="queue" class="list"></ol>
+    </aside>
+
+    <section id="player" data-label="player">
+      <button type="button" class="icon" id="player-close" data-icon="down" data-label="close"></button>
+      <button type="button" id="player-open" data-label="open_player">
+        <span class="art" id="art"></span>
+        <span class="what">
+          <strong id="title" class="clip"></strong>
+          <span id="artist" class="clip muted"></span>
+        </span>
+      </button>
+      <div class="controls">
+        <button type="button" class="icon" id="shuffle" data-icon="shuffle" data-label="shuffle"></button>
+        <button type="button" class="icon" id="prev" data-icon="prev" data-label="prev"></button>
+        <button type="button" class="icon big" id="play" data-icon="play" data-label="play"></button>
+        <button type="button" class="icon" id="skip" data-icon="skip" data-label="skip"></button>
+        <button type="button" class="icon" id="loop" data-icon="loop" data-label="loop_off"></button>
+      </div>
+      <div class="seek">
+        <span id="elapsed" class="time muted"></span>
+        <input type="range" id="position" min="0" max="1" step="1" value="0" data-label="position">
+        <span id="length" class="time muted"></span>
+      </div>
+      <div class="volume">
+        <span data-icon="volume" aria-hidden="true"></span>
+        <input type="range" id="volume" min="0" max="200" step="1" value="100" data-label="volume">
+        <span id="volume-value" class="time muted"></span>
+      </div>
+    </section>
+  </div>
+
+  <div id="menu" class="menu" role="menu" hidden></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <div id="drop" hidden><p data-text="upload_drop"></p></div>
+
+  <div id="expired" class="full" hidden>
+    <img src="icon.svg" alt="" width="64" height="64">
+    <h1 data-text="expired_title"></h1>
+    <p data-text="expired_text"></p>
+  </div>
+
+  <dialog id="confirm">
+    <form method="dialog">
+      <p id="confirm-text"></p>
+      <div class="row-actions">
+        <button value="no" data-text="cancel"></button>
+        <button value="yes" class="primary" data-text="yes"></button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

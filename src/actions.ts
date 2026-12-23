@@ -2,6 +2,7 @@
 // call these and say the result their own way. Every action takes the call room, does its own locking,
 // cooldown, generation checks (in RoomPlayer) and call limit, and returns data or a translation key.
 // What belongs to a track ("now playing", "joined the call") is still said by its RoomPlayer.
+import { basename } from "node:path";
 import { AudioQueue, type Downloaded, type SearchResult } from "./audio_queue.ts";
 import type { IntegratedBot, Priority } from "./bot.ts";
 import { LOCAL, cleanText, isLocal, type Hit } from "./library.ts";
@@ -220,7 +221,8 @@ export class Actions {
     const refused = await this.overLimit(player);
     if (refused) return refused;
     const result = await player.playRequestLock.run(async (): Promise<ActionResult<Played>> => {
-      const name = cleanText(hit.path.slice(hit.path.lastIndexOf("/") + 1));
+      // The top of the music folder has no name of its own.
+      const name = cleanText(hit.path.slice(hit.path.lastIndexOf("/") + 1)) || basename(bot.config.MUSIC_DIR);
       const all = hit.kind === "folder" ? bot.music.folderTracks(hit.path).map((t) => t.path) : [hit.path];
       const fresh = all.filter((p) => !player.tracks.hasSource(LOCAL + p));
       if (hit.kind === "folder" && all.length && !fresh.length) return fail("all_tracks_from_are", { playlist_name: name });
@@ -616,7 +618,11 @@ export class Actions {
         for (const track of prior) this.bot.library.maybeDeleteTrackFile(track, "after_playback");
         player.addDownloaded(first);
         const batch = { name, label: "saved queue", dedupe: false };
-        for (const source of remaining) player.tracks.queue.push(waitingTrack(source, radio.get(source), batch));
+        const titles = new Map(tracks.filter(isDict).map((t) => [t.source_url, typeof t.title === "string" ? t.title : ""]));
+        for (const source of remaining) {
+          const title = titles.get(source);
+          player.tracks.queue.push({ ...waitingTrack(source, radio.get(source), batch), ...(title ? { shown: title } : {}) });
+        }
         await player.advanceQueue({ forceNext: true });
       });
       player.ensureLoader();

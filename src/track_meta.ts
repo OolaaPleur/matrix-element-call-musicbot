@@ -23,6 +23,8 @@ export interface Track {
   radio?: "stream" | "live";
   /** waits in the queue but is not loaded yet (a playlist, a saved queue): only source and what is known */
   unloaded?: true;
+  /** its title as far as known, for the web page only (`queue` in the chat lists the source, as before) */
+  shown?: string;
   /** what it came with: for the duplicate check once loaded, and to report failures */
   batch?: { name: string; label: string; dedupe: boolean };
 }

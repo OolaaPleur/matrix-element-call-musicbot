@@ -402,6 +402,30 @@ describe("the wire", () => {
     assert.equal((await get(r, token, "/api/action")).status, 404);
   });
 
+  it("serves the page, and has every text it uses in every language", async () => {
+    const r = await make();
+    const page: Record<string, string> = {};
+    for (const [path, type] of [["/", "text/html"], ["/app.css", "text/css"], ["/app.js", "text/javascript"], ["/icon.svg", "image/svg+xml"]] as const) {
+      const res = await fetch(url(r, path));
+      assert.equal(res.status, 200);
+      assert.ok(res.headers.get("content-type")!.startsWith(type));
+      page[path] = await res.text();
+    }
+    // no inline script or style, which the policy would block; names go in as text only
+    assert.ok(!/<script(?![^>]*src=)|<style| style=| on[a-z]+=/i.test(page["/"]!));
+    assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write/.test(page["/app.js"]!));
+    const used = [...page["/"]!.matchAll(/data-(?:text|label|placeholder)="([a-z_]+)"/g), ...page["/app.js"]!.matchAll(/\bt\("([a-z_]+)"[,)]/g)].map((m) => m[1]!);
+    const strings = await (await fetch(url(r, "/strings.json"))).json() as Record<string, Record<string, unknown>>;
+    for (const lang of ["en", "ru"]) {
+      for (const key of [...used, "loop_off", "loop_queue", "loop_track", "short_now", "short_next", "short_end", "now", "next", "end"]) {
+        assert.ok(strings[lang]![key], `${lang}: ${key}`);
+      }
+      assert.ok(String(strings[lang]!["expired_text"]).includes("!m web"));
+    }
+    const catalogs = r.bot.translations.catalogs;
+    assert.deepEqual(Object.keys(catalogs.get("en")!).filter((k) => !(k in catalogs.get("ru")!)), []);
+  });
+
   it("the stream sends changes and no more, has a limit, and closes when the bot stops", async () => {
     const r = await make();
     const token = await linked(r);
