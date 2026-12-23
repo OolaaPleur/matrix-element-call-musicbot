@@ -157,6 +157,8 @@
 # loop_queue_on = "✅ Queue loop on"
 # loop_state_queue = "queue"
 # looping_queue = "🔁 (looping the queue)"
+# left_call_alone_return = "ℹ️ Left the call: nobody else was in it. I'll come back by myself if someone joins within {minutes} min, otherwise `{prefix} join` continues."
+# return_cancelled = "✅ I won't come back by myself. The queue is kept, `{prefix} join` continues it."
 # help = """
 # 🎵 Commands  (prefix: {prefix})
 #

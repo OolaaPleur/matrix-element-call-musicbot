@@ -70,6 +70,11 @@ max_calls = 1
 # came after `join`). The queue stays: `join` picks it up again.
 leave_when_alone = true
 leave_when_alone_seconds = 60
+# When the others leave, pause at once; after leave_when_alone_seconds leave, and
+# come back by itself (at the same place) if someone joins within this many
+# minutes. Also after a restart. 0 = off: leave only, `join` starts the track again.
+# (env RESUME_WHEN_BACK_MINUTES; needs leave_when_alone)
+resume_when_back_minutes = 30
 log_max_bytes = 2000000
 log_backups = 5
 

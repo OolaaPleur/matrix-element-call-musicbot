@@ -64,12 +64,14 @@ const VALUES = [
 // What 2.1 changed on purpose: the help lines for the new commands. Undone here, so everything else in
 // those texts is still compared.
 const NEW_HELP_LINES = / \((seek|sk|clear|cl)\) /;
+// ... and the lines `config` and `defaults` got for the new settings.
+const NEW_SETTING_LINES = /^(worker\.resume_when_back_minutes|Resume when someone is back)/;
 const LOOP_HELP: [RegExp, string][] = [
   [/^(.*loop \(lp\)) \[queue\|off\] - repeat the track \(toggle\) or the whole queue$/m, "$1 - toggle loop mode"],
   [/^(.*loop \(lp\)) \[queue\|off\] — повтор трека \(вкл\/выкл\) или всей очереди$/m, "$1 — повтор текущего трека вкл/выкл"],
 ];
 function asPython(text: string): string {
-  let out = text.split("\n").filter((line) => !NEW_HELP_LINES.test(line)).join("\n");
+  let out = text.split("\n").filter((line) => !NEW_HELP_LINES.test(line) && !NEW_SETTING_LINES.test(line)).join("\n");
   for (const [re, was] of LOOP_HELP) out = out.replace(re, was);
   return out;
 }
@@ -121,7 +123,7 @@ describe("parity with the Python bot", { skip: HAVE_PY ? false : "no Python envi
       }
       assert.deepEqual(mine, out.entities[i], `page ${i}`);
     });
-    assert.equal(defaultsText(), out.defaults);
+    assert.equal(asPython(defaultsText()), out.defaults);
   });
 
   it("a session of chat commands: same messages, same scrobbler events, same files", async () => {
@@ -207,7 +209,7 @@ describe("parity with the Python bot", { skip: HAVE_PY ? false : "no Python envi
     const scrub = (text: string, dir: string): string => text.replaceAll(dir, "<dir>")
       .replace(/\b\d{1,2}(:\d\d){1,2}\b/g, "<time>").replace(/^Tool versions: .*$/m, "Tool versions: <v>")
       .replace(/^Startup checks: .*$/m, "Startup checks: <c>");
-    const mine = sent.map(([r, t]) => [r, scrub(t!.startsWith("🎵 ") ? asPython(t!) : t!, tsRun)]);
+    const mine = sent.map(([r, t]) => [r, scrub(t!.startsWith("🎵 ") || t!.startsWith("⚙️ ") ? asPython(t!) : t!, tsRun)]);
     const py_ = (theirs.sent as string[][]).map(([r, t]) => [r, scrub(t!, pyRun)]);
     // Python sends the "searching"/"downloading" progress notes from tasks of their own, so their place
     // among the other replies of one command is not fixed there

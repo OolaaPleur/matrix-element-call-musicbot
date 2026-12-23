@@ -3,13 +3,14 @@
 // The bot keeps one RoomPlayer per call room; what all rooms share (Matrix client, downloads and audio
 // cache, chat and scrobbler event queues, translations) stays on the bot and is reached through `this.bot`.
 import { randomUUID } from "node:crypto";
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { CancelledError, Mutex, Task, abortable, settledWithin, sleep, throwIfAborted } from "./aio.ts";
 import { AudioQueue, TrackQueue, type Downloaded, type Result, type StreamSource } from "./audio_queue.ts";
 import type { IntegratedBot } from "./bot.ts";
 import type { CallHandle, PlayOptions, WorkerEvent } from "./call_worker.ts";
 import type { Config } from "./config.ts";
 import { errText, makeLogger } from "./log.ts";
+import { savedTrack, type PendingLoad, type SavedRoom } from "./playback_state.ts";
 import { detectSource, displayTitle, extractMetadata, type Track } from "./track_meta.ts";
 
 const log = makeLogger("room_player");
@@ -18,7 +19,10 @@ export const EVT_TRACK_STARTED = "dev.elementcall.musicbot.track_started";
 export const EVT_TRACK_FINISHED = "dev.elementcall.musicbot.track_finished";
 export const BOT_KIND = "matrix-element-call-musicbot";
 const LOADER_POLL_MS = 500; // how soon the playlist loader notices the queue ran dry
-export const tunables = { idlePlayerSeconds: 60 }; // an unused player without call or queue is dropped after this
+export const tunables = {
+  idlePlayerSeconds: 60, // an unused player without call or queue is dropped after this
+  autoPauseSeconds: 3, // nobody else in the call for this long: pause (a reconnect is shorter)
+};
 
 export const now = (): number => performance.now() / 1000;
 const wall = (): number => Date.now() / 1000;
@@ -35,6 +39,17 @@ export interface AudioSettings {
   normalizeAudio?: boolean;
   fadeInMs?: number;
   volumePercent?: number;
+}
+
+/** The bot left this room's call (empty, or a restart) and keeps its place. */
+export interface Parked {
+  position: number;
+  personPaused: boolean;
+  pending: PendingLoad | null;
+  /** may go back by itself when somebody joins, until `leftAt` + resume_when_back_minutes */
+  wait: boolean;
+  /** ms */
+  leftAt: number;
 }
 
 type SayOptions = { priority?: "critical" | "normal" | "noisy" };
@@ -75,6 +90,15 @@ export class RoomPlayer {
   /** Other users in the call as the worker last reported them (null = no report yet). */
   callOthers: number | null = null;
   private aloneTask: Task | null = null;
+  private autoPauseTask: Task | null = null;
+  /** paused because everyone left the call (not by a person) */
+  autoPaused = false;
+  parked: Parked | null = null;
+  /** a join caused by somebody entering the call is running */
+  returning = false;
+  private loading: { name: string; dedupe: boolean; label: string } | null = null;
+  /** position when the worker was lost, for the replay on the new one */
+  private interrupted: number | null = null;
 
   constructor(bot: IntegratedBot, roomId: string, worker: CallHandle) {
     this.bot = bot;
@@ -108,7 +132,7 @@ export class RoomPlayer {
   /** Nothing to keep and not used for a minute: the bot may drop it. The minute (and the locks) cover a
    *  command still working with this player, e.g. a `play` still downloading before it joins. */
   get idle(): boolean {
-    return !this.wantsCall && this.tracks.current === null && !this.tracks.queue.length &&
+    return !this.wantsCall && !this.parked && this.tracks.current === null && !this.tracks.queue.length &&
       !this.backgroundLoadAlive() && !this.playRequestLock.locked && !this.playbackLock.locked &&
       now() - this.lastUsed > tunables.idlePlayerSeconds;
   }
@@ -161,12 +185,26 @@ export class RoomPlayer {
     this.say("joined_element_call");
     await this.applyAudioSettings();
     await this.playbackLock.run(async () => {
-      if (this.tracks.current) await this.syncCurrentTrack(true);
+      // Continue where the bot left off, if it kept the place.
+      const parked = this.parked;
+      this.parked = null;
+      if (this.tracks.current) {
+        await this.syncCurrentTrack(true, parked ? { start: parked.position, paused: parked.personPaused } : {});
+      } else if (parked && this.tracks.queue.length) {
+        await this.advanceQueue({ forceNext: true });
+      }
+      if (parked?.pending) {
+        const { name, sources, info, dedupe, label } = parked.pending;
+        this.startBackgroundLoad(name, sources, { dedupeExisting: dedupe, sourceLabel: label, info: new Map(info) });
+      }
     });
+    this.bot.stateChanged();
     return true;
   }
 
-  async leave(): Promise<void> {
+  /** `park`: keep the place (the track, position and what was still loading) for coming back. */
+  async leave(o: { park?: boolean } = {}): Promise<void> {
+    const pending = o.park ? this.pendingLoad() : null;
     this.cancelAloneTimer();
     // The auto-advance timer would otherwise fire after the track's end,
     // pop the next track and post "not joined in this room call".
@@ -179,8 +217,20 @@ export class RoomPlayer {
     await this.playbackLock.run(async () => {
       this.cancelAutoAdvance();
       this.cancelPlaybackWait();
+      const position = this.position();
+      const personPaused = this.pausedAt !== null && !this.autoPaused;
       this.emitTrackFinished("stopped");
       this.currentTrackStartedAt = null;
+      this.pausedAt = null;
+      this.pausedWall = null;
+      this.autoPaused = false;
+      this.callOthers = null;
+      this.parked = null;
+      if (o.park && (this.tracks.current || this.tracks.queue.length || pending)) {
+        this.parked = { position, personPaused, pending, wait: true, leftAt: Date.now() };
+        // Stream URLs expire: resolve the sources again when coming back.
+        for (const track of this.tracks.tracks()) this.forgetStream(track);
+      }
       await this.worker.stop();
     });
   }
@@ -202,6 +252,8 @@ export class RoomPlayer {
       this.currentTrackStartedAt = null;
       this.pausedAt = null;
       this.pausedWall = null;
+      this.autoPaused = false;
+      this.parked = null;
       for (const track of cleanup) this.library.maybeDeleteTrackFile(track, "after_playback");
       await this.worker.stopPlayback(true);
     });
@@ -311,7 +363,9 @@ export class RoomPlayer {
     if (!o.paused) {
       this.pausedAt = null;
       this.pausedWall = null;
+      this.autoPaused = false;
     }
+    await this.ensureSource(track);
     if (preStop && this.worker.state === "playing") await this.worker.stopPlayback(true, 3000);
     let source: string;
     if (track.file) {
@@ -330,6 +384,32 @@ export class RoomPlayer {
     if (o.paused) this.pausedAt = at;
     this.playbackGeneration++;
     return [this.playbackGeneration, RoomPlayer.trackSourceRef(track)];
+  }
+
+  private forgetStream(track: Track): void {
+    if (!track.source_url) return;
+    delete track.stream_url;
+    delete track.active_source;
+    delete track.stream_file_retry_done;
+  }
+
+  /** A track kept over a restart or an empty call may have neither file nor stream URL any more. */
+  private async ensureSource(track: Track): Promise<void> {
+    if (track.stream_url || (track.file && existsSync(track.file)) || !track.source_url) return;
+    delete track.file;
+    if (this.config.STREAM_FIRST_IDLE) {
+      const [ok, result] = await this.library.resolveStreamSource(track.source_url);
+      if (ok) {
+        track.stream_url = result.stream_url;
+        track.non_cacheable = true;
+        return;
+      }
+      log.warn(`Could not resolve the stream of ${track.title}: ${result}`);
+    }
+    const [ok, result] = await this.library.downloadAudio(track.source_url);
+    if (!ok) throw new Error(result);
+    track.file = result.file;
+    track.non_cacheable = result.non_cacheable;
   }
 
   private watchPlayback(generation: number, sourceRef: string | null): void {
@@ -382,7 +462,8 @@ export class RoomPlayer {
   }
 
   private shouldStreamFirstIdle(): boolean {
-    return this.config.STREAM_FIRST_IDLE && this.tracks.current === null && !this.tracks.queue.length && this.worker.state !== "playing";
+    return this.config.STREAM_FIRST_IDLE && !this.parked && this.tracks.current === null && !this.tracks.queue.length &&
+      this.worker.state !== "playing";
   }
 
   async tryStreamFirstIdlePlay(args: string): Promise<boolean> {
@@ -468,16 +549,20 @@ export class RoomPlayer {
    *  If a track was started after the event, the new worker is already playing it. */
   private scheduleResync(): void {
     const generation = this.playbackGeneration;
+    // With resume_when_back a crash continues like a restart does: same place, a pause stays.
+    const where = this.config.RESUME_WHEN_BACK_MINUTES > 0 && this.interrupted !== null
+      ? { start: this.interrupted, paused: this.pausedAt !== null } : {};
+    this.interrupted = null;
     this.bot.trackTask(this.playbackLock.run(async () => {
       if (generation !== this.playbackGeneration) {
         log.info("Skipping resync: a track was started after the worker came back");
         return;
       }
-      await this.syncCurrentTrack(false);
+      await this.syncCurrentTrack(false, where);
     }));
   }
 
-  async syncCurrentTrack(announce = true): Promise<boolean> {
+  async syncCurrentTrack(announce = true, from: PlayOptions = {}): Promise<boolean> {
     if (!this.tracks.current || !this.inCall) return false;
     try {
       this.cancelPlaybackWait();
@@ -486,10 +571,12 @@ export class RoomPlayer {
       this.emitTrackFinished("stopped");
       await this.worker.stopPlayback(false);
       const current = this.tracks.current;
-      const [generation, sourceRef] = await this.playTrackInWorker(current, false);
+      const [generation, sourceRef] = await this.playTrackInWorker(current, false, from);
       this.startPlayTracking(current);
+      // Paused from the start: nothing of it has been heard yet.
+      if (from.paused) this.pausedWall = wall();
       this.watchPlayback(generation, sourceRef);
-      this.armAutoAdvance(current.duration, generation, sourceRef);
+      this.armRemaining(generation, sourceRef);
       if (announce) this.say("synced_current_track_call", { title: current.title });
       return true;
     } catch (e) {
@@ -526,7 +613,15 @@ export class RoomPlayer {
   }
 
   startBackgroundLoad(name: string, sources: string[], o: { dedupeExisting: boolean; sourceLabel: string; info?: Map<string, Track> | undefined }): void {
+    this.loading = { name, dedupe: o.dedupeExisting, label: o.sourceLabel };
     this.backgroundTask = new Task((signal) => this.loadRemainingTracks(name, sources, o, signal), "background loader");
+  }
+
+  /** What the background loader still has to do. */
+  private pendingLoad(): PendingLoad | null {
+    if (!this.backgroundLoadAlive() || !this.loading) return null;
+    const sources = [...(this.loadingSource ? [this.loadingSource] : []), ...(this.pendingSources ?? [])];
+    return sources.length ? { ...this.loading, sources, info: [...this.pendingInfo] } : null;
   }
 
   /** True if `track` was playing from a stream URL and can still fall back to a file. */
@@ -544,6 +639,7 @@ export class RoomPlayer {
       return;
     }
     this.tracks.current = null;
+    this.bot.stateChanged();
   }
 
   /** A stream URL failed after ffmpeg had started (e.g. YouTube 403): play the file instead. The stream-first
@@ -700,6 +796,7 @@ export class RoomPlayer {
           log.info("Background loader: playback was idle, starting the newly loaded track");
           await this.advanceQueue({ forceNext: true });
         }
+        this.bot.stateChanged();
       }, signal);
     }
 
@@ -713,6 +810,8 @@ export class RoomPlayer {
   // ── leaving an empty call ─────────────────────────────────────────────────
 
   cancelAloneTimer(): void {
+    this.autoPauseTask?.cancel();
+    this.autoPauseTask = null;
     const task = this.aloneTask;
     this.aloneTask = null;
     task?.cancel();
@@ -720,15 +819,44 @@ export class RoomPlayer {
 
   /** The worker's count of other users in the call changed. */
   private onParticipants(count: number): void {
+    const before = this.callOthers;
     this.callOthers = count;
     if (count > 0 || !this.config.LEAVE_WHEN_ALONE) {
       this.cancelAloneTimer();
+      if (count > 0 && this.autoPaused) this.bot.trackTask(this.autoResume());
       return;
+    }
+    if (this.config.RESUME_WHEN_BACK_MINUTES > 0 && before !== null && before > 0) {
+      this.autoPauseTask?.cancel();
+      this.autoPauseTask = new Task((signal) => this.autoPause(signal), "auto pause");
     }
     if (this.aloneTask === null || this.aloneTask.done) {
       log.info(`Nobody else in the call in ${this.roomId}, leaving in ${Math.round(this.config.LEAVE_WHEN_ALONE_SECONDS)}s unless someone joins`);
       this.aloneTask = new Task((signal) => this.leaveWhenAlone(signal), "leave when alone");
     }
+  }
+
+  /** Everyone left: pause at once, silently, so nothing is missed by whoever comes back. */
+  private async autoPause(signal: AbortSignal): Promise<void> {
+    await sleep(Math.min(tunables.autoPauseSeconds, this.config.LEAVE_WHEN_ALONE_SECONDS) * 1000, signal);
+    await this.playbackLock.run(async () => {
+      if (this.callOthers !== 0 || !this.inCall || !this.tracks.current) return;
+      if (this.currentTrackStartedAt === null || this.pausedAt !== null) return;
+      log.info(`Nobody else in the call in ${this.roomId}, pausing`);
+      await this.pause();
+      this.autoPaused = true;
+      this.bot.stateChanged();
+    }, signal);
+  }
+
+  private async autoResume(): Promise<void> {
+    await this.playbackLock.run(async () => {
+      if (!this.callOthers || !this.autoPaused || this.pausedAt === null) return;
+      if (!this.tracks.current || this.currentTrackStartedAt === null) return;
+      log.info(`Somebody is back in the call in ${this.roomId}, resuming`);
+      await this.resume();
+      this.bot.stateChanged();
+    });
   }
 
   private async leaveWhenAlone(signal: AbortSignal): Promise<void> {
@@ -748,6 +876,7 @@ export class RoomPlayer {
       }
       case "worker_exited":
         // The call is gone until the rejoin, which reports participants again.
+        this.interrupted = this.position();
         this.cancelAloneTimer();
         this.callOthers = null;
         return;
@@ -782,6 +911,7 @@ export class RoomPlayer {
         log.warn(`Call worker stop timeout (${String(event["count"])}/${String(event["threshold"])})`);
         return;
       case "worker_recovering":
+        this.interrupted = this.position();
         this.say("playback_backend_stalled_recovering", {}, { priority: "critical" });
         return;
       case "worker_recovered":
@@ -833,6 +963,14 @@ export class RoomPlayer {
 
   /** Start the next track (or replay the current one in loop mode). Caller holds playbackLock. */
   async advanceQueue(o: { fromTimer?: boolean; forceNext?: boolean; preStop?: boolean; drop?: boolean } = {}): Promise<void> {
+    try {
+      await this.advance(o);
+    } finally {
+      this.bot.stateChanged();
+    }
+  }
+
+  private async advance(o: { fromTimer?: boolean; forceNext?: boolean; preStop?: boolean; drop?: boolean }): Promise<void> {
     this.emitTrackFinished("finished");
 
     const previous = this.tracks.current;
@@ -898,6 +1036,38 @@ export class RoomPlayer {
     }
   }
 
+  // ── saved state ───────────────────────────────────────────────────────────
+
+  /** What to keep in data/playback_state.json, or null if there is nothing to continue. */
+  savedState(): Omit<SavedRoom, "controlRooms"> | null {
+    const parked = this.parked;
+    const pending = parked ? parked.pending : this.pendingLoad();
+    if (!this.tracks.current && !this.tracks.queue.length && !pending) return null;
+    const personPaused = parked ? parked.personPaused : this.pausedAt !== null && !this.autoPaused;
+    return {
+      current: this.tracks.current ? savedTrack(this.tracks.current) : null,
+      position: parked ? parked.position : this.position(),
+      queue: this.tracks.queue.map(savedTrack),
+      pending,
+      loop: this.tracks.loopMode ? "track" : this.tracks.loopQueue ? "queue" : "off",
+      pausedBy: personPaused ? "person" : this.autoPaused ? "auto" : null,
+      at: parked ? parked.leftAt : Date.now(),
+      wait: parked ? parked.wait : this.wantsCall,
+    };
+  }
+
+  /** Take over what a previous run saved; `join` (by itself or a person's) continues it. */
+  restore(saved: SavedRoom, fresh: boolean): void {
+    this.tracks.current = saved.current;
+    this.tracks.queue = [...saved.queue];
+    this.tracks.loopMode = saved.loop === "track";
+    this.tracks.loopQueue = saved.loop === "queue";
+    this.parked = {
+      position: saved.position, personPaused: saved.pausedBy === "person", pending: saved.pending,
+      wait: saved.wait && fresh, leftAt: saved.at,
+    };
+  }
+
   // ── position, pause, seek ─────────────────────────────────────────────────
 
   /** Seconds into the current track (pauses don't count). */
@@ -929,6 +1099,7 @@ export class RoomPlayer {
     if (this.activePlay && this.pausedWall !== null) this.activePlay.startedAt += wall() - this.pausedWall;
     this.pausedAt = null;
     this.pausedWall = null;
+    this.autoPaused = false;
     await this.worker.resumePlayback();
     this.armRemaining();
   }
@@ -951,10 +1122,12 @@ export class RoomPlayer {
   clearUpcoming(): number {
     const pending = this.backgroundLoadAlive() ? (this.pendingSources?.length ?? 0) + (this.loadingSource ? 1 : 0) : 0;
     const dropped = [...this.tracks.queue];
+    const parked = this.parked?.pending?.sources.length ?? 0;
+    if (this.parked) this.parked.pending = null;
     this.cancelBackgroundLoad();
     this.tracks.clearQueue();
     for (const track of dropped) this.library.maybeDeleteTrackFile(track, "after_playback");
-    return dropped.length + pending;
+    return dropped.length + pending + parked;
   }
 
   /** Skip the current track. Caller holds playbackLock. */

@@ -10,6 +10,7 @@ import { Translations } from "./i18n.ts";
 import { errText, makeLogger } from "./log.ts";
 import type { MatrixPort, RawEvent, RoomEventMeta } from "./matrix.ts";
 import { codePointCompare, isDict, jsonAscii, pyFixed, pyRound, setOwn } from "./pycompat.ts";
+import { loadState, saveState, type SavedRoom } from "./playback_state.ts";
 import { RoomPlayer, now, type AudioSettings } from "./room_player.ts";
 import { SavedQueueStore, type SavedTrack } from "./saved_queues.ts";
 import { SpotifyError, isSpotifyLink, resolveSpotify } from "./spotify.ts";
@@ -28,6 +29,8 @@ const EMIT_DRAIN_MS = 10_000; // on shutdown
 const QUEUE_PENDING_SHOWN = 10; // not yet loaded playlist tracks listed by `queue`
 const DECRYPT_RETRY_SECONDS = [3, 8, 20, 60];
 const WATCHDOG_MS = 4000;
+const STATE_SAVE_MS = 15_000; // the position of what is playing, in data/playback_state.json
+const DEFAULT_MEMBERSHIP_MS = 4 * 3600_000; // MatrixRTC's, when a membership names no expiry
 
 export type Priority = "critical" | "normal" | "noisy";
 const PRIORITY: Record<Priority, number> = { critical: 0, normal: 1, noisy: 2 };
@@ -156,6 +159,18 @@ export function parseSeek(raw: string): { seconds: number; relative: boolean } |
   return { seconds: m[1] === "-" ? -seconds : seconds, relative: m[1] !== undefined };
 }
 
+/** Is this call membership content a join that hasn't expired? (`ts`: when its event was sent) */
+export function liveMembership(content: unknown, ts: number | undefined, at = Date.now()): boolean {
+  if (!isDict(content)) return false;
+  const entries = Array.isArray(content["memberships"]) ? content["memberships"] : [content];
+  return entries.some((m) => {
+    if (!isDict(m) || m["application"] !== "m.call") return false;
+    if (typeof m["expires_ts"] === "number") return m["expires_ts"] > at;
+    const created = typeof m["created_ts"] === "number" ? m["created_ts"] : (ts ?? at);
+    return created + (typeof m["expires"] === "number" ? m["expires"] : DEFAULT_MEMBERSHIP_MS) > at;
+  });
+}
+
 /** str.split(maxsplit=1) */
 function splitOnce(text: string): string[] {
   const m = /^\s*(\S+)(?:\s+([\s\S]*))?$/.exec(text);
@@ -215,7 +230,12 @@ export class IntegratedBot {
   private readonly invitesInFlight = new Set<string>();
   // room id -> {call.member state_key: user id} for active memberships. Keyed by state_key because one
   // user has one per-device entry per device; the user is in the call while any of them is active.
-  private readonly callMemberships = new Map<string, Map<string, string>>();
+  private readonly callMemberships = new Map<string, Map<string, { userId: string; content: unknown; ts: number | undefined }>>();
+  private readonly stateFile: string;
+  private stateScheduled = false;
+  private stateClosed = false;
+  private stateKey = "";
+  private stateWrittenAt = 0;
   // room id -> the last `search`'s result URLs, for `play <n>`
   private readonly searchResults = new Map<string, { at: number; urls: string[] }>();
   private readonly roomLanguages: Map<string, string>;
@@ -281,6 +301,7 @@ export class IntegratedBot {
     if (!this.translations.catalogs.has(config.BOT_LANGUAGE)) log.warn(`bot.language='${config.BOT_LANGUAGE}' has no locale file, using English`);
     this.roomLanguagesFile = data("room_languages.json");
     this.roomLanguages = this.loadRoomLanguages();
+    this.stateFile = data("playback_state.json");
 
     matrix.onRoomEvent((roomId, ev, meta) => this.onRoomEvent(roomId, ev, meta));
     matrix.onInvite((roomId, inviter) => this.trackTask(this.onInvite(roomId, inviter)));
@@ -304,7 +325,10 @@ export class IntegratedBot {
   // ── events ────────────────────────────────────────────────────────────────
 
   private onRoomEvent(roomId: string, ev: RawEvent, meta: RoomEventMeta): void {
-    if (ev.type === CALL_MEMBER_TYPE) this.onCallMember(roomId, ev);
+    if (ev.type === CALL_MEMBER_TYPE) {
+      this.onCallMember(roomId, ev);
+      if (!meta.history) this.onSomeoneInCall(roomId, ev);
+    }
     else if (ev.type === "m.room.encrypted") {
       if (!meta.history) this.onUndecryptable(roomId, ev);
     } else if (ev.type === "m.room.message" && !meta.history) this.onMessage(roomId, ev);
@@ -330,7 +354,7 @@ export class IntegratedBot {
     // Only this device's entry: an old empty entry of another device must not remove a user who is
     // still in the call (seen 2026-11-15).
     const changed = room.has(stateKey) !== active;
-    if (active) room.set(stateKey, userId);
+    if (active) room.set(stateKey, { userId, content, ts: ev.origin_server_ts });
     else room.delete(stateKey);
     // Room state repeats the ended calls of every device: only a real join or leave is news.
     if (!seeding) (changed ? log.info : log.debug)(`call_member state room=${roomId} user=${userId} active=${active}`);
@@ -338,7 +362,84 @@ export class IntegratedBot {
   }
 
   getCallParticipants(roomId: string): string[] {
-    return [...new Set(this.callMemberships.get(roomId)?.values() ?? [])].filter((u) => u !== this.userId);
+    return [...new Set([...(this.callMemberships.get(roomId)?.values() ?? [])].map((m) => m.userId))].filter((u) => u !== this.userId);
+  }
+
+  /** A membership event of somebody else who is in the call now. */
+  private onSomeoneInCall(roomId: string, ev: RawEvent): void {
+    const player = this.players.get(roomId);
+    if (!player?.parked?.wait) return;
+    const entry = this.callMemberships.get(roomId)?.get(String(ev["state_key"] ?? ""));
+    if (entry && entry.userId !== this.userId && liveMembership(entry.content, entry.ts)) this.comeBack(player);
+  }
+
+  /** May the bot still go back to this room's call by itself? */
+  private awaiting(player: RoomPlayer): boolean {
+    const parked = player.parked;
+    return Boolean(parked?.wait && Date.now() <= parked.leftAt + this.config.RESUME_WHEN_BACK_MINUTES * 60_000);
+  }
+
+  /** Somebody joined the call the bot left because it was empty (or that it was in before a restart). */
+  private comeBack(player: RoomPlayer): void {
+    if (player.returning || player.wantsCall || !this.awaiting(player)) return;
+    player.returning = true;
+    log.info(`Somebody is in the call in ${player.roomId}: going back`);
+    // We come for somebody: if the worker finds nobody there, that counts as everyone leaving.
+    player.callOthers = 1;
+    this.trackTask(this.joinCall(player, { quiet: true }).finally(() => { player.returning = false; }));
+  }
+
+  // ── saved playback state ──────────────────────────────────────────────────
+
+  /** Something that is saved changed: write it soon (once for several changes). */
+  stateChanged(): void {
+    if (this.stateScheduled) return;
+    this.stateScheduled = true;
+    setImmediate(() => {
+      this.stateScheduled = false;
+      this.writeState();
+    });
+  }
+
+  /** Writes when something changed, and every 15 s while a call is on (the position). */
+  writeState(): void {
+    if (this.stateClosed || this.config.RESUME_WHEN_BACK_MINUTES <= 0) return;
+    const rooms = new Map<string, SavedRoom>();
+    let inCall = false;
+    for (const [roomId, player] of this.players) {
+      const state = player.savedState();
+      if (!state) continue;
+      inCall ||= player.wantsCall;
+      rooms.set(roomId, { ...state, controlRooms: [...this.controlRooms].filter(([, t]) => t === roomId).map(([r]) => r) });
+    }
+    // Position and time alone are no change (they move all the time).
+    const key = JSON.stringify([...rooms].map(([id, s]) => [id, { ...s, position: 0, at: 0 }]));
+    if (key === this.stateKey && !(inCall && now() - this.stateWrittenAt >= STATE_SAVE_MS / 1000)) return;
+    if (!rooms.size && !this.stateKey) return; // nothing to save, nothing saved
+    this.stateKey = key;
+    this.stateWrittenAt = now();
+    saveState(this.stateFile, rooms);
+  }
+
+  /** At start: take over the saved rooms. `rejoinSaved` follows once the call members are known. */
+  restoreState(): void {
+    if (this.config.RESUME_WHEN_BACK_MINUTES <= 0) return;
+    for (const [roomId, saved] of loadState(this.stateFile)) {
+      const fresh = Date.now() - saved.at <= this.config.RESUME_WHEN_BACK_MINUTES * 60_000;
+      const player = this.playerOf(roomId);
+      player.restore(saved, fresh);
+      for (const control of saved.controlRooms) this.controlRooms.set(control, roomId);
+      log.info(`Restored the queue of ${roomId}${fresh && saved.wait ? "" : " (not rejoining by itself)"}`);
+    }
+    if (this.players.size) this.stateKey = "restored";
+  }
+
+  /** Go back to the restored calls somebody is in; the others are waited for. */
+  rejoinSaved(): void {
+    for (const player of this.players.values()) {
+      const members = [...(this.callMemberships.get(player.roomId)?.values() ?? [])];
+      if (members.some((m) => m.userId !== this.userId && liveMembership(m.content, m.ts))) this.comeBack(player);
+    }
   }
 
   /** After a restart the current members aren't in any new timeline event: read them from room state. */
@@ -501,6 +602,7 @@ export class IntegratedBot {
     for (;;) {
       await sleep(WATCHDOG_MS, signal);
       this.dropIdlePlayers();
+      this.writeState();
       for (const player of [...this.players.values()]) {
         try {
           await player.checkOverrun();
@@ -591,6 +693,7 @@ export class IntegratedBot {
       `Call audio: ${c.WORKER_STEREO ? "stereo" : "mono"}, ${c.WORKER_AUDIO_BITRATE_KBPS ? `${c.WORKER_AUDIO_BITRATE_KBPS} kbps` : "default bitrate"}`,
       `Call audio E2EE: ${onoff(this.workerE2ee)} (${c.WORKER_E2EE_MODE})`,
       `Calls at the same time: ${c.WORKER_MAX_CALLS}`,
+      `Resume when someone is back: ${c.RESUME_WHEN_BACK_MINUTES ? `within ${c.RESUME_WHEN_BACK_MINUTES} min` : "Off"}`,
       `Playlist max tracks/request: ${c.PLAYLIST_MAX_TRACKS_PER_REQUEST}`,
       `Playlist background concurrency: ${c.PLAYLIST_BACKGROUND_LOAD_CONCURRENCY}`,
       `History limit: ${c.HISTORY_LIMIT}`,
@@ -625,7 +728,8 @@ export class IntegratedBot {
   /** The call a command from `roomId` controls: its own, or the one `join <room>` started. */
   private callRoomFor(roomId: string): string {
     const target = this.controlRooms.get(roomId);
-    if (target && this.players.get(target)?.wantsCall) return target;
+    const bound = target ? this.players.get(target) : undefined;
+    if (target && bound && (bound.wantsCall || this.awaiting(bound))) return target;
     if (target) this.controlRooms.delete(roomId);
     return roomId;
   }
@@ -644,19 +748,22 @@ export class IntegratedBot {
 
   /** [worker] leave_when_alone: nobody else was in the call for a while. */
   async leaveEmptyCall(player: RoomPlayer): Promise<void> {
+    const minutes = this.config.RESUME_WHEN_BACK_MINUTES;
     const left = await this.joinLock.run(async () => {
       if (!player.inCall || player.callOthers !== 0) return false;
       log.info(`Leaving the call in ${player.roomId}: nobody else in it`);
-      await player.leave();
+      await player.leave({ park: minutes > 0 });
       return true;
     });
     if (!left) return;
     // Tell the call room and every room whose commands were bound to it.
     const rooms = [player.roomId, ...[...this.controlRooms].filter(([, t]) => t === player.roomId).map(([r]) => r)];
+    const key = player.parked ? "left_call_alone_return" : "left_call_alone";
     for (const roomId of rooms) {
-      this.controlRooms.delete(roomId);
-      this.sendMessage(roomId, this.t(roomId, "left_call_alone", { prefix: this.prefix }));
+      if (!player.parked) this.controlRooms.delete(roomId);
+      this.sendMessage(roomId, this.t(roomId, key, { prefix: this.prefix, minutes }));
     }
+    this.stateChanged();
   }
 
   dropIdlePlayers(): void {
@@ -669,15 +776,19 @@ export class IntegratedBot {
 
   /** Join `player`'s call unless the bot is already in `max_calls` other calls. The refusal goes to
    *  `replyRoom` (default: the player's room). */
-  async joinCall(player: RoomPlayer, o: { announceIfAlreadyJoined?: boolean; replyRoom?: string } = {}): Promise<boolean> {
+  async joinCall(player: RoomPlayer, o: { announceIfAlreadyJoined?: boolean; replyRoom?: string; quiet?: boolean } = {}): Promise<boolean> {
     if (player.inCall) return player.join(o.announceIfAlreadyJoined);
     const refused = await this.joinLock.run(async () => {
-      if (await this.refuseAtCallLimit(player, o.replyRoom)) return true;
+      if (o.quiet ? this.atCallLimit(player) : await this.refuseAtCallLimit(player, o.replyRoom)) return true;
       // Counts towards the limit from here on, before the worker is up.
       player.worker.reserve(player.roomId);
       return false;
     });
     return refused ? false : player.join(o.announceIfAlreadyJoined);
+  }
+
+  private atCallLimit(player: RoomPlayer): boolean {
+    return !player.wantsCall && this.activeCalls().filter((p) => p !== player).length >= this.maxCalls;
   }
 
   /** True (and a message) if `player` isn't in a call and the bot is in `max_calls` others. */
@@ -725,9 +836,10 @@ export class IntegratedBot {
     if (command === "load" || command === "clear") {
       // Replaces or empties the queue: one at a time with `play` (which takes this lock itself).
       await this.player(roomId).playRequestLock.run(() => this.command(roomId, command, args));
-      return;
+    } else {
+      await this.command(roomId, command, args);
     }
-    await this.command(roomId, command, args);
+    this.stateChanged();
   }
 
   private async command(room: string, command: string, args: string): Promise<void> {
@@ -765,7 +877,13 @@ export class IntegratedBot {
       }
       case "leave": {
         const player = this.players.get(this.callRoomFor(room));
-        if (!player?.wantsCall) return reply("not_currently_call");
+        if (!player?.wantsCall) {
+          // Left an empty call and would come back: a person's `leave` ends that.
+          if (!player || !this.awaiting(player)) return reply("not_currently_call");
+          player.parked!.wait = false;
+          this.controlRooms.delete(room);
+          return reply("return_cancelled", { prefix });
+        }
         await player.leave();
         this.controlRooms.delete(room);
         reply("left_element_call");
@@ -1059,7 +1177,8 @@ export class IntegratedBot {
         return reply(count ? "queue_cleared" : "nothing_to_clear", { count });
       }
       case "stop": {
-        const player = this.requireJoined(room, `${prefix} stop`);
+        const away = this.players.get(this.callRoomFor(room));
+        const player = away?.parked && !away.wantsCall ? away : this.requireJoined(room, `${prefix} stop`);
         if (!player) return;
         await player.stop();
         return reply("stopped_cleared_queue");
@@ -1121,11 +1240,13 @@ export class IntegratedBot {
     }
     lines.push("", t("queue_total", { total: formatDuration(total) }));
 
-    const pending = player.pendingSources;
-    if (pending?.length && player.backgroundLoadAlive()) {
+    // Also what waits for the bot to come back.
+    const pending = player.parked?.pending?.sources ?? (player.backgroundLoadAlive() ? player.pendingSources : null);
+    const info = player.parked?.pending ? new Map(player.parked.pending.info) : player.pendingInfo;
+    if (pending?.length) {
       lines.push("", t("queue_pending_header", { count: pending.length }));
       for (const source of pending.slice(0, QUEUE_PENDING_SHOWN)) {
-        lines.push(formatTrackLine("• ", player.pendingInfo.get(source) ?? { title: source }));
+        lines.push(formatTrackLine("• ", info.get(source) ?? { title: source }));
       }
       if (pending.length > QUEUE_PENDING_SHOWN) lines.push(t("queue_pending_more", { count: pending.length - QUEUE_PENDING_SHOWN }));
     }
@@ -1267,6 +1388,7 @@ export class IntegratedBot {
     if (!tracks.length) return reply("saved_queue_empty", { name });
 
     const player = this.player(room);
+    if (player.parked) player.parked.pending = null; // replaced by this queue
     if (!(await this.joinCall(player, { replyRoom: room }))) return;
     player.cancelBackgroundLoad();
     reply("loading_saved_queue", { name });
@@ -1319,6 +1441,11 @@ export class IntegratedBot {
       if (command === "pause" && !paused) {
         if (!player.tracks.current || player.currentTrackStartedAt === null) return t("nothing_playing");
         await player.pause();
+        return t("paused", { prefix: this.prefix });
+      }
+      // `pause` toggles, but after an automatic pause it means "stay paused".
+      if (command === "pause" && player.autoPaused) {
+        player.autoPaused = false;
         return t("paused", { prefix: this.prefix });
       }
       if (!paused) return t("not_paused");
@@ -1375,15 +1502,21 @@ export class IntegratedBot {
       }
     }
     await beforeSync();
+    this.restoreState();
     await this.matrix.start();
     this.startLoops();
     await this.seedCallParticipants();
+    this.rejoinSaved();
     log.info("Bot ready");
   }
 
   async stop(): Promise<void> {
     // Nothing may start a track (or a worker) while we shut down.
     this.workerHost.beginShutdown();
+    // Where every call is now, for the next start; later changes are the shutdown's.
+    this.stateKey = "stopping";
+    this.writeState();
+    this.stateClosed = true;
     this.closing.abort();
     this.watchdog?.cancel();
     for (const player of this.players.values()) player.shutdown();
