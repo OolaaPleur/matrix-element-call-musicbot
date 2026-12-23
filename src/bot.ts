@@ -344,6 +344,11 @@ export class IntegratedBot {
     this.panels.edit(post.roomId, post.eventId!, page.text);
   }
 
+  /** Does this very track still wait in some room? */
+  isQueued(track: Track): boolean {
+    return [...this.players.values()].some((p) => p.tracks.queue.includes(track));
+  }
+
   /** ❌ under "added to queue": exactly that track, if it still waits. */
   private async removeAdded(post: Post): Promise<void> {
     const player = this.player(post.roomId);
@@ -424,6 +429,7 @@ export class IntegratedBot {
     this.stateScheduled = true;
     setImmediate(() => {
       this.stateScheduled = false;
+      if (!this.stateClosed) this.panels.sweepAdded();
       this.writeState();
     });
   }

@@ -335,6 +335,24 @@ describe("search, queue and `added to queue`", () => {
     assert.deepEqual(r.buttons(r.id(/t0_600/)).filter((e) => e === NEXT), []);
   });
 
+  it("❌ goes when its track starts or the queue is cleared", async () => {
+    const r = make();
+    await r.cmd(A, "play one_600");
+    await r.cmd(A, "play two_600");
+    await r.cmd(A, "play three_600");
+    await r.settle();
+    const two = r.id(/Queued: Artist - two/), three = r.id(/Queued: Artist - three/);
+    assert.deepEqual([r.buttons(two), r.buttons(three)], [[REMOVE], [REMOVE]]);
+    await r.cmd(A, "skip");
+    await sleep(20);
+    await r.settle();
+    assert.deepEqual([r.buttons(two), r.buttons(three)], [[], [REMOVE]]);
+    await r.cmd(A, "clear");
+    await sleep(20);
+    await r.settle();
+    assert.deepEqual(r.buttons(three), []);
+  });
+
   it("❌ removes exactly that track; a track already playing keeps playing", async () => {
     const r = make();
     await r.cmd(A, "join");

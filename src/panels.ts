@@ -208,6 +208,13 @@ export class Panels {
     post.reactions.clear();
   }
 
+  /** ❌ goes once its track no longer waits (started, cleared): it could not do anything any more. */
+  sweepAdded(): void {
+    for (const post of [...this.posts.values()]) {
+      if (post.kind === "added" && !this.bot.isQueued(post.track!)) this.remove(post);
+    }
+  }
+
   private publish(post: Post, content: Record<string, unknown>): void {
     this.bot.sendContent(post.roomId, content, (eventId) => this.published(post, eventId));
   }
@@ -218,7 +225,7 @@ export class Panels {
       if (post.kind === "now") this.markPlayed({ roomId: post.roomId, eventId, title: displayTitle(post.track!), reactions: [] });
       return;
     }
-    if (!post.buttons.length) return this.bot.stateChanged();
+    if (!post.buttons.length || (post.kind === "added" && !this.bot.isQueued(post.track!))) return this.bot.stateChanged();
     this.posts.set(eventId, post);
     for (const [id, old] of this.posts) {
       if (this.posts.size <= MAX_POSTS) break;
@@ -258,7 +265,9 @@ export class Panels {
           } catch (e) {
             const err = e as { statusCode?: number; retryAfterMs?: number; body?: { retry_after_ms?: number } };
             if (err.statusCode !== 429 || attempt >= 5) throw e;
-            await sleep(err.retryAfterMs ?? err.body?.retry_after_ms ?? 5000, signal);
+            const wait = err.retryAfterMs ?? err.body?.retry_after_ms ?? 5000;
+            log.warn(`${job.what} delayed by the homeserver (HTTP 429), retrying in ${Math.round(wait)} ms`);
+            await sleep(wait, signal);
           }
         }
       } catch (e) {
