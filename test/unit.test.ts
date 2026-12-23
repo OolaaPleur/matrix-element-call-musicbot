@@ -83,6 +83,10 @@ describe("files and configuration", () => {
     assert.ok(readFileSync(join(d, "a.log"), "utf8").includes("MatrixRTCSession") || readFileSync(join(d, "a.log.1"), "utf8").includes("MatrixRTCSession"));
     assert.ok(!readFileSync(join(d, "c.log"), "utf8").includes("MatrixRTCSession"));
     assert.ok(!redact("access_token=hunter2 syt_abc_def").includes("hunter2"));
+    assert.equal(
+      redact(`{"url":"https://rr1---sn-x.googlevideo.com/videoplayback?ip=1.2.3.4&sig=abc","title":"T"}`),
+      `{"url":"https://rr1---sn-x.googlevideo.com/videoplayback?…","title":"T"}`,
+    );
     assert.ok(!readFileSync(join(d, "a.log"), "utf8").includes("hunter2"));
   });
 });

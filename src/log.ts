@@ -9,8 +9,11 @@ const SECRET_RE = [
   /(\b(?:access_token|password|new_password|api_key|store_key|shared_secret|master_sk|self_signing_sk|user_signing_sk)["']?\s*[:=]\s*["']?)[^"',\s}&]+/gi,
 ];
 
+// Signed YouTube stream links: a kilobyte each, and the query holds the server's IP address.
+const STREAM_URL_RE = /(https?:\/\/[^\s"?]*googlevideo\.com\/[^\s"?]*)\?[^\s"]*/g;
+
 export function redact(s: string): string {
-  let out = s;
+  let out = s.replace(STREAM_URL_RE, "$1?…");
   for (const re of SECRET_RE) out = out.replace(re, (_m, p1) => (typeof p1 === "string" ? `${p1}[redacted]` : "[redacted]"));
   return out;
 }

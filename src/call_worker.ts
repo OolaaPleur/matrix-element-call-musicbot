@@ -20,6 +20,8 @@ import { isDict } from "./pycompat.ts";
 const log = makeLogger("call_worker_process");
 
 const WORKER_PROBLEM_WORDS = ["error", "fatal", "fail", "warn", "timeout", "exception"];
+// Printed at every start of the worker, nothing to act on.
+const WORKER_HARMLESS_RE = /default global (?:override|underride) push rule|LiveKit is best-tested on Node/;
 const TERMINAL_EVENTS = new Set(["play_ended", "play_stopped", "play_failed"]);
 // Join/leave answers go to their own queue: a playback watcher reading the
 // terminal events must not swallow the "joined" a rejoin is waiting for.
@@ -322,7 +324,7 @@ export class CallWorkerHost {
     try {
       event = JSON.parse(text);
     } catch {
-      log.info(`[call-worker] ${text}`);
+      log.debug(`[call-worker] ${text}`); // matrix-js-sdk's own progress lines
       return;
     }
     // a line of a process that was replaced meanwhile says nothing about the new one
@@ -335,7 +337,7 @@ export class CallWorkerHost {
     // The worker logs everything to call_worker/call_worker.log too; keep only
     // problems at WARNING here, not heartbeats and progress lines.
     const lowered = text.toLowerCase();
-    if (WORKER_PROBLEM_WORDS.some((w) => lowered.includes(w))) log.warn(`[call-worker:stderr] ${text}`);
+    if (WORKER_PROBLEM_WORDS.some((w) => lowered.includes(w)) && !WORKER_HARMLESS_RE.test(text)) log.warn(`[call-worker:stderr] ${text}`);
     else log.debug(`[call-worker:stderr] ${text}`);
   }
 

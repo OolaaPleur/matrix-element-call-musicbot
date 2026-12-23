@@ -320,9 +320,11 @@ export class IntegratedBot {
     if (!room) this.callMemberships.set(roomId, (room = new Map()));
     // Only this device's entry: an old empty entry of another device must not remove a user who is
     // still in the call (seen 2026-11-15).
+    const changed = room.has(stateKey) !== active;
     if (active) room.set(stateKey, userId);
     else room.delete(stateKey);
-    if (!seeding) log.info(`call_member state room=${roomId} user=${userId} active=${active}`);
+    // Room state repeats the ended calls of every device: only a real join or leave is news.
+    if (!seeding) (changed ? log.info : log.debug)(`call_member state room=${roomId} user=${userId} active=${active}`);
     else if (active) log.info(`seed call_participants: room=${roomId} user=${userId} active=true`);
   }
 

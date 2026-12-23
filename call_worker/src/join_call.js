@@ -190,9 +190,12 @@ function rotateWorkerLogIfNeeded() {
 rotateWorkerLogIfNeeded();
 const logStream = fs.createWriteStream(logFilePath, { flags: "a" });
 
+// Signed YouTube stream links: a kilobyte each, and the query holds the server's IP address.
+const STREAM_URL_RE = /(https?:\/\/[^\s"?]*googlevideo\.com\/[^\s"?]*)\?[^\s"]*/g;
+
 function logLine(message) {
     const ts = new Date().toISOString();
-    const formatted = `[${ts}] ${message}`;
+    const formatted = `[${ts}] ${String(message).replace(STREAM_URL_RE, "$1?…")}`;
     logStream.write(`${formatted}\n`);
     process.stderr.write(`${formatted}\n`);
 }
