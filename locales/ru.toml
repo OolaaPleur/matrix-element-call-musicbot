@@ -151,6 +151,14 @@ audio_settings = """
 Формат скачивания: {download_format}
 Сразу играть поток, если тихо: {stream_first}
 Докачивать текущий поток в файл: {stream_prefetch}"""
+usage_seek = "❌ Использование: {prefix} seek <90 | 1:30 | 1:02:03 | +30 | -30>"
+seeked = "⏩ Перемотано на {position}"
+seek_past_end = "❌ Трек длится всего {duration}"
+queue_cleared = { one = "🧹 Из очереди убран {count} трек", few = "🧹 Из очереди убраны {count} трека", many = "🧹 Из очереди убрано {count} треков" }
+nothing_to_clear = "ℹ️ Впереди в очереди ничего нет"
+loop_queue_on = "✅ Повтор очереди включён"
+loop_state_queue = "вся очередь"
+looping_queue = "🔁 (очередь по кругу)"
 help = """
 🎵 Команды  (префикс: {prefix})
 
@@ -169,8 +177,10 @@ help = """
 {prefix} pause (ps) — пауза; ещё раз — продолжить
 {prefix} resume (rs) — продолжить после паузы
 {prefix} stop (x) — остановить и очистить очередь
-{prefix} loop (lp) — повтор текущего трека вкл/выкл
+{prefix} loop (lp) [queue|off] — повтор трека (вкл/выкл) или всей очереди
 {prefix} shuffle (sh, random) — перемешать следующие треки
+{prefix} seek (sk) <время> — перейти на 1:30 или 90, сдвиг: +30 / -30
+{prefix} clear (cl) — убрать все следующие треки
 {prefix} history (hist) — что играло недавно
 
 Сохранённые очереди

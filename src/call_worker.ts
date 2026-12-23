@@ -51,14 +51,25 @@ export interface CallHandle {
   release(): void;
   start(roomId: string): Promise<void>;
   stop(): Promise<void>;
-  play(file: string, title?: string | null): Promise<void>;
-  playStream(url: string, title?: string | null): Promise<void>;
+  play(file: string, title?: string | null, options?: PlayOptions): Promise<void>;
+  playStream(url: string, title?: string | null, options?: PlayOptions): Promise<void>;
   pausePlayback(): Promise<void>;
   resumePlayback(): Promise<void>;
   setAudioSettings(normalizeAudio: boolean, fadeInMs: number, volumePercent: number): Promise<void>;
   stopPlayback(waitForTerminal?: boolean, timeoutMs?: number): Promise<boolean>;
   waitForPlaybackTerminal(expectedSource?: string | null, signal?: AbortSignal): Promise<WorkerEvent>;
 }
+
+export interface PlayOptions {
+  /** seconds into the track to start at */
+  start?: number;
+  /** start paused (seek while paused) */
+  paused?: boolean;
+}
+
+const playFields = (o: PlayOptions = {}): Record<string, unknown> => ({
+  ...(o.start && o.start > 0 ? { start: o.start } : {}), ...(o.paused ? { paused: true } : {}),
+});
 
 export interface HostOptions {
   maxRestartAttempts?: number;
@@ -542,12 +553,12 @@ export class RoomCallHandle implements CallHandle {
     return this.host.send({ ...payload, room_id: this.callRoom });
   }
 
-  play(file: string, title?: string | null): Promise<void> {
-    return this.sendRoom({ type: "play", file, ...(title ? { title } : {}) });
+  play(file: string, title?: string | null, options?: PlayOptions): Promise<void> {
+    return this.sendRoom({ type: "play", file, ...(title ? { title } : {}), ...playFields(options) });
   }
 
-  playStream(url: string, title?: string | null): Promise<void> {
-    return this.sendRoom({ type: "play", url, ...(title ? { title } : {}) });
+  playStream(url: string, title?: string | null, options?: PlayOptions): Promise<void> {
+    return this.sendRoom({ type: "play", url, ...(title ? { title } : {}), ...playFields(options) });
   }
 
   async pausePlayback(): Promise<void> {

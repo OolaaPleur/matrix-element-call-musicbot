@@ -771,7 +771,10 @@ export class AudioQueue {
 export class TrackQueue {
   queue: Track[] = [];
   current: Track | null = null;
+  /** repeat the current track */
   loopMode = false;
+  /** repeat the whole queue; excludes loopMode */
+  loopQueue = false;
 
   /** Current track first, then the upcoming ones. */
   tracks(): Track[] {
@@ -817,6 +820,7 @@ export class TrackQueue {
 
   toggleLoop(): boolean {
     this.loopMode = !this.loopMode;
+    if (this.loopMode) this.loopQueue = false;
     return this.loopMode;
   }
 }

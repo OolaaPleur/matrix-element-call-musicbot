@@ -145,6 +145,14 @@ status_volume = "Volume: {volume}%"
 status_language = "Language: {language}"
 status_room = "Room: {room}"
 status_current = "Current: {title}"
+usage_seek = "❌ Usage: {prefix} seek <90 | 1:30 | 1:02:03 | +30 | -30>"
+seeked = "⏩ Now at {position}"
+seek_past_end = "❌ The track is only {duration} long"
+queue_cleared = { one = "🧹 Removed {count} upcoming track", other = "🧹 Removed {count} upcoming tracks" }
+nothing_to_clear = "ℹ️ Nothing upcoming to clear"
+loop_queue_on = "✅ Queue loop on"
+loop_state_queue = "queue"
+looping_queue = "🔁 (looping the queue)"
 help = """
 🎵 Commands  (prefix: {prefix})
 
@@ -163,8 +171,10 @@ Playback
 {prefix} pause (ps) - pause; again to resume
 {prefix} resume (rs) - resume after pause
 {prefix} stop (x) - stop playback and clear queue
-{prefix} loop (lp) - toggle loop mode
+{prefix} loop (lp) [queue|off] - repeat the track (toggle) or the whole queue
 {prefix} shuffle (sh, random) - shuffle the upcoming tracks
+{prefix} seek (sk) <time> - jump to 1:30 or 90, or by +30 / -30
+{prefix} clear (cl) - remove all upcoming tracks
 {prefix} history (hist) - show recent playback history
 
 Saved Queues

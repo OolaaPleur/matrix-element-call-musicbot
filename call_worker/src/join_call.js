@@ -461,6 +461,9 @@ class CallWorker {
         this.playbackQueue = Promise.resolve();
         this.paused = false;
         this.resumeWaiters = [];
+        // A play that has no ffmpeg yet: pause/resume meanwhile applies to it.
+        this.starting = false;
+        this.startPaused = false;
         this.currentVolumeGain = volumePercentToGain(this.audio.volumePercent);
         this.targetVolumeGain = this.currentVolumeGain;
     }
@@ -472,9 +475,12 @@ class CallWorker {
         this.log(`volume target updated percent=${normalizedPercent} gain=${this.targetVolumeGain.toFixed(3)}`);
     }
 
-    enqueuePlay(inputSource, title = null, sourceType = "file") {
+    // options: start = offset in seconds (seek / continue), paused = start paused.
+    enqueuePlay(inputSource, title = null, sourceType = "file", options = {}) {
+        this.starting = true;
+        this.startPaused = Boolean(options.paused);
         const run = async () => {
-            await this.playSource(inputSource, title, sourceType);
+            await this.playSource(inputSource, title, sourceType, options);
         };
         this.playbackQueue = this.playbackQueue.then(run, run);
         return this.playbackQueue;
@@ -607,7 +613,7 @@ class CallWorker {
         this.emit({ event: "livekit_connected", auth_mode: config._auth_mode || "unknown" });
     }
 
-    async playSource(inputSource, title = null, sourceType = "file") {
+    async playSource(inputSource, title = null, sourceType = "file", options = {}) {
         await this.connectLivekit();
         await this.stopPlayback();
         try {
@@ -658,6 +664,11 @@ class CallWorker {
                 "5",
             );
         }
+        const start = Number(options.start);
+        if (Number.isFinite(start) && start > 0) {
+            // Before -i: input seeking, so timestamps (and the fade-in) start at 0.
+            ffmpegArgs.push("-ss", start.toFixed(3));
+        }
         ffmpegArgs.push("-i", sourceLabel);
         if (audioFilters.length > 0) {
             ffmpegArgs.push("-af", audioFilters.join(","));
@@ -671,6 +682,8 @@ class CallWorker {
             { stdio: ["ignore", "pipe", "pipe"] },
         );
         this.currentFfmpeg = ffmpeg;
+        this.paused = this.startPaused;
+        this.starting = false;
         this.log(`ffmpeg spawned pid=${ffmpeg.pid || "unknown"}`);
 
         let ffmpegErr = "";
@@ -847,6 +860,10 @@ class CallWorker {
     }
 
     pausePlayback() {
+        if (this.starting) {
+            this.startPaused = true;
+            return true;
+        }
         if (!this.currentFfmpeg || this.paused) {
             return false;
         }
@@ -856,6 +873,14 @@ class CallWorker {
     }
 
     resumePlayback() {
+        if (this.starting) {
+            this.startPaused = false;
+            return true;
+        }
+        return this.releasePause();
+    }
+
+    releasePause() {
         if (!this.paused) {
             return false;
         }
@@ -877,7 +902,7 @@ class CallWorker {
 
     async stopPlayback() {
         this.currentPlaybackToken += 1;
-        this.resumePlayback();
+        this.releasePause();
         const ffmpeg = this.currentFfmpeg;
         if (!ffmpeg || ffmpeg.exitCode !== null || ffmpeg.killed === true) {
             return;
@@ -1292,7 +1317,9 @@ class RoomCall {
             const sourceValue = filePath || streamUrl;
             // play_failed, not error: the bot drops (or retries) the track only for
             // this, not for unrelated worker errors.
-            void worker.enqueuePlay(sourceValue, command.title ?? null, filePath ? "file" : "url").catch((error) => {
+            const options = { start: command.start, paused: command.paused === true };
+            void worker.enqueuePlay(sourceValue, command.title ?? null, filePath ? "file" : "url", options).catch((error) => {
+                worker.starting = false;
                 this.emit({
                     event: "play_failed",
                     source: sourceValue,

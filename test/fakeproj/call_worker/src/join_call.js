@@ -89,8 +89,8 @@ rl.on("line", (line) => {
         }
         const src = c.file || c.url;
         st.source = src;
-        emit({ event: "play_started", room_id: r, source: src, title: c.title });
-        const dur = (Number(String(src).split("_").pop().split(".")[0]) || 600) * 100; // cache files: 60 s
+        emit({ event: "play_started", room_id: r, source: src, title: c.title, start: c.start });
+        const dur = (Number(String(src).split("_").pop().split(".")[0]) || 600) * 100 - (c.start || 0) * 1000; // cache files: 60 s
         st.timer = setTimeout(() => {
             st.timer = null;
             emit({ event: "play_ended", room_id: r, source: src });

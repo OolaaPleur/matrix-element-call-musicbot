@@ -7,7 +7,7 @@ import { statSync } from "node:fs";
 import { CancelledError, Mutex, Task, abortable, settledWithin, sleep, throwIfAborted } from "./aio.ts";
 import { AudioQueue, TrackQueue, type Downloaded, type Result, type StreamSource } from "./audio_queue.ts";
 import type { IntegratedBot } from "./bot.ts";
-import type { CallHandle, WorkerEvent } from "./call_worker.ts";
+import type { CallHandle, PlayOptions, WorkerEvent } from "./call_worker.ts";
 import type { Config } from "./config.ts";
 import { errText, makeLogger } from "./log.ts";
 import { detectSource, displayTitle, extractMetadata, type Track } from "./track_meta.ts";
@@ -65,6 +65,10 @@ export class RoomPlayer {
   readonly playRequestLock = new Mutex();
   lastSkipAt = -Infinity;
   private restartFailedNotified = false;
+  /** Offset in the track at which the current ffmpeg was started (seek, continue). */
+  private startOffset = 0;
+  /** The source the background loader is downloading right now. */
+  private loadingSource: string | null = null;
   activePlay: ActivePlay | null = null;
   /** time of the last command for this room (see `idle`). */
   lastUsed = now();
@@ -301,21 +305,29 @@ export class RoomPlayer {
     return track?.active_source || track?.file || track?.stream_url || null;
   }
 
-  private async playTrackInWorker(track: Track, preStop = true): Promise<[number, string | null]> {
-    this.pausedAt = null;
-    this.pausedWall = null;
+  /** Send `track` to the worker, `start` seconds in; sets the position (and pause) state.
+   *  `paused` keeps a pause going (seek while paused): the scrobbler's pause start stays as it is. */
+  private async playTrackInWorker(track: Track, preStop = true, o: PlayOptions = {}): Promise<[number, string | null]> {
+    if (!o.paused) {
+      this.pausedAt = null;
+      this.pausedWall = null;
+    }
     if (preStop && this.worker.state === "playing") await this.worker.stopPlayback(true, 3000);
     let source: string;
     if (track.file) {
       source = track.file;
-      await this.worker.play(source, track.title);
+      await this.worker.play(source, track.title, o);
     } else if (track.stream_url) {
       source = track.stream_url;
-      await this.worker.playStream(source, track.title);
+      await this.worker.playStream(source, track.title, o);
     } else {
       throw new Error("Track has neither file nor stream source");
     }
     track.active_source = source;
+    this.startOffset = o.start ?? 0;
+    const at = now();
+    this.currentTrackStartedAt = at - this.startOffset;
+    if (o.paused) this.pausedAt = at;
     this.playbackGeneration++;
     return [this.playbackGeneration, RoomPlayer.trackSourceRef(track)];
   }
@@ -329,11 +341,11 @@ export class RoomPlayer {
     this.prefetchTask = null;
   }
 
-  private async prefetchCurrentTrackFile(sourceUrl: string, generation: number, signal: AbortSignal): Promise<void> {
+  private async prefetchCurrentTrackFile(sourceUrl: string, signal: AbortSignal): Promise<void> {
     const [ok, result] = await this.library.downloadAudio(sourceUrl, signal);
     if (!ok) return;
     await this.playbackLock.run(async () => {
-      if (generation !== this.playbackGeneration) return;
+      // Not the generation: a seek restarts the same track.
       const current = this.tracks.current;
       if (!current || current.source_url !== sourceUrl) return;
       current.file = result.file;
@@ -351,7 +363,7 @@ export class RoomPlayer {
     }, signal);
   }
 
-  private async retryStreamTrackAsFile(track: Track, signal?: AbortSignal): Promise<boolean> {
+  private async retryStreamTrackAsFile(track: Track, signal?: AbortSignal, start = 0): Promise<boolean> {
     if (!track.source_url) return false;
     const [ok, result] = await this.library.downloadAudio(track.source_url, signal);
     throwIfAborted(signal);
@@ -360,13 +372,12 @@ export class RoomPlayer {
     track.non_cacheable = result.non_cacheable;
     let generation: number, sourceRef: string | null;
     try {
-      [generation, sourceRef] = await this.playTrackInWorker(track, false);
+      [generation, sourceRef] = await this.playTrackInWorker(track, false, { start });
     } catch {
       return false;
     }
-    this.currentTrackStartedAt = now();
     this.watchPlayback(generation, sourceRef);
-    this.armAutoAdvance(track.duration, generation, sourceRef);
+    this.armRemaining(generation, sourceRef);
     return true;
   }
 
@@ -409,13 +420,11 @@ export class RoomPlayer {
     const previousCurrent = this.tracks.current;
     const previousStartedAt = this.currentTrackStartedAt;
     this.cancelStreamPrefetch();
-    let generation = 0;
     try {
       await this.playbackLock.run(async () => {
         this.tracks.current = track;
-        let sourceRef: string | null;
+        let generation: number, sourceRef: string | null;
         [generation, sourceRef] = await this.playTrackInWorker(track, false);
-        this.currentTrackStartedAt = now();
         this.bot.pushPlayHistory(this.roomId, track);
         this.watchPlayback(generation, sourceRef);
         this.armAutoAdvance(track.duration, generation, sourceRef);
@@ -435,8 +444,7 @@ export class RoomPlayer {
     this.startPlayTracking(track);
 
     if (this.config.STREAM_PREFETCH_CURRENT && sourceUrl) {
-      const g = generation;
-      this.prefetchTask = new Task((signal) => this.prefetchCurrentTrackFile(sourceUrl, g, signal), "stream prefetch");
+      this.prefetchTask = new Task((signal) => this.prefetchCurrentTrackFile(sourceUrl, signal), "stream prefetch");
     }
     return true;
   }
@@ -479,7 +487,6 @@ export class RoomPlayer {
       await this.worker.stopPlayback(false);
       const current = this.tracks.current;
       const [generation, sourceRef] = await this.playTrackInWorker(current, false);
-      this.currentTrackStartedAt = now();
       this.startPlayTracking(current);
       this.watchPlayback(generation, sourceRef);
       this.armAutoAdvance(current.duration, generation, sourceRef);
@@ -511,6 +518,7 @@ export class RoomPlayer {
       log.info("Cancelled background queue loader");
     }
     this.backgroundTask = null;
+    this.loadingSource = null;
     this.pendingSources = null;
     this.pendingInfo = new Map();
     // The current track's file prefetch is left alone: play/load only add to the queue, and without
@@ -532,7 +540,7 @@ export class RoomPlayer {
     this.currentTrackStartedAt = null;
     this.emitTrackFinished("error");
     if (this.tracks.queue.length) {
-      await this.advanceQueue({ forceNext: true, preStop: false });
+      await this.advanceQueue({ forceNext: true, preStop: false, drop: true });
       return;
     }
     this.tracks.current = null;
@@ -553,6 +561,7 @@ export class RoomPlayer {
     }
 
     let ok = false;
+    const start = this.startOffset;
     const stale = await this.playbackLock.run(async () => {
       if (generation !== this.playbackGeneration || this.tracks.current !== track) {
         log.info("Ignoring stream fallback (track changed while waiting)");
@@ -562,13 +571,12 @@ export class RoomPlayer {
         let isFile = false;
         try { isFile = Boolean(track.file) && statSync(track.file as string).isFile(); } catch { /* gone */ }
         if (isFile) {
-          const [g, sourceRef] = await this.playTrackInWorker(track, false);
-          this.currentTrackStartedAt = now();
+          const [g, sourceRef] = await this.playTrackInWorker(track, false, { start });
           this.watchPlayback(g, sourceRef);
-          this.armAutoAdvance(track.duration, g, sourceRef);
+          this.armRemaining(g, sourceRef);
           ok = true;
         } else {
-          ok = await this.retryStreamTrackAsFile(track, signal);
+          ok = await this.retryStreamTrackAsFile(track, signal, start);
         }
       } catch (e) {
         if (e instanceof CancelledError) throw e;
@@ -587,7 +595,11 @@ export class RoomPlayer {
   private async waitForWorkerPlayback(generation: number, expectedSource: string | null, signal: AbortSignal): Promise<void> {
     let event: WorkerEvent;
     try {
-      event = await this.worker.waitForPlaybackTerminal(expectedSource, signal);
+      // play_stopped is the answer to our own stop, and after a seek the old one has the same source:
+      // only an end or a failure finishes this watch.
+      do {
+        event = await this.worker.waitForPlaybackTerminal(expectedSource, signal);
+      } while (event.event === "play_stopped");
     } catch (e) {
       if (e instanceof CancelledError) throw e;
       const message = e instanceof Error ? e.message : String(e);
@@ -674,12 +686,14 @@ export class RoomPlayer {
       const url = pending.shift() as string;
       if (o.dedupeExisting && this.tracks.hasSource(url)) continue;
 
+      this.loadingSource = url;
       const [ok, result] = await this.library.downloadAudio(url, signal);
       if (!ok) {
         failures++;
         continue;
       }
       await this.playbackLock.run(async () => {
+        this.loadingSource = null;
         if (o.dedupeExisting && this.tracks.hasSource(result.source_url)) return;
         this.addDownloaded(result);
         if (this.tracks.current === null) {
@@ -799,7 +813,8 @@ export class RoomPlayer {
 
   /** Advance watchdog step: force the next track if the current one overran. */
   async checkOverrun(): Promise<void> {
-    if (this.tracks.loopMode || !this.tracks.current || !this.tracks.queue.length) return;
+    const hasNext = (): boolean => this.tracks.queue.length > 0 || this.tracks.loopQueue;
+    if (this.tracks.loopMode || !this.tracks.current || !hasNext()) return;
     if (this.currentTrackStartedAt === null || this.pausedAt !== null) return;
     const duration = this.tracks.current.duration;
     if (duration == null) return;
@@ -810,14 +825,14 @@ export class RoomPlayer {
     await this.playbackLock.run(async () => {
       // A skip or the timer may have started another track while we waited for the lock.
       if (generation !== this.playbackGeneration) return;
-      if (!(this.tracks.current && this.tracks.queue.length)) return;
+      if (!(this.tracks.current && hasNext())) return;
       log.warn(`Advance watchdog forcing next track after ${elapsed.toFixed(2)}s (threshold ${threshold.toFixed(2)}s, ${this.roomId})`);
       await this.advanceQueue({ forceNext: true });
     });
   }
 
   /** Start the next track (or replay the current one in loop mode). Caller holds playbackLock. */
-  async advanceQueue(o: { fromTimer?: boolean; forceNext?: boolean; preStop?: boolean } = {}): Promise<void> {
+  async advanceQueue(o: { fromTimer?: boolean; forceNext?: boolean; preStop?: boolean; drop?: boolean } = {}): Promise<void> {
     this.emitTrackFinished("finished");
 
     const previous = this.tracks.current;
@@ -825,6 +840,8 @@ export class RoomPlayer {
     else this.cancelAutoAdvance();
     this.cancelPlaybackWait();
 
+    // `loop queue`: a finished or skipped track goes to the end (a failed one is dropped).
+    if (previous && this.tracks.loopQueue && !o.drop) this.requeue(previous);
     const next = o.forceNext ? this.tracks.getNext() : this.tracks.getCurrentOrNext();
     if (previous && previous !== next) this.library.maybeDeleteTrackFile(previous, "after_playback");
 
@@ -847,7 +864,6 @@ export class RoomPlayer {
     let generation: number, source: string | null;
     try {
       [generation, source] = await this.playTrackInWorker(next, o.preStop ?? true);
-      this.currentTrackStartedAt = now();
       this.bot.pushPlayHistory(this.roomId, next);
       this.say("now_playing_loop", { title: displayTitle(next), loop_indicator: loopIndicator });
       this.startPlayTracking(next);
@@ -866,6 +882,79 @@ export class RoomPlayer {
       return;
     }
     this.armAutoAdvance(next.duration, generation, source);
+  }
+
+  /** Put a played track behind everything upcoming (queue loop). While a playlist is still loading,
+   *  "behind" is the end of its not-yet-loaded sources. */
+  private requeue(track: Track): void {
+    delete track.stream_file_retry_done;
+    delete track.active_source;
+    const url = track.source_url;
+    if (url && this.pendingSources && this.backgroundLoadAlive()) {
+      this.pendingSources.push(url);
+      this.pendingInfo.set(url, { title: track.title, duration: track.duration ?? null, source_url: url });
+    } else {
+      this.tracks.queue.push(track);
+    }
+  }
+
+  // ── position, pause, seek ─────────────────────────────────────────────────
+
+  /** Seconds into the current track (pauses don't count). */
+  position(): number {
+    if (this.currentTrackStartedAt === null) return 0;
+    return Math.max(0, (this.pausedAt ?? now()) - this.currentTrackStartedAt);
+  }
+
+  /** (Re)arm the auto-advance timer for what is left of the current track. */
+  armRemaining(generation = this.playbackGeneration, sourceRef = RoomPlayer.trackSourceRef(this.tracks.current)): void {
+    const duration = this.tracks.current?.duration;
+    if (duration === null || duration === undefined || this.pausedAt !== null) return;
+    this.armAutoAdvance(Math.max(0, duration - this.position()), generation, sourceRef);
+  }
+
+  /** Pause the current track. Caller holds playbackLock and checked that something is playing. */
+  async pause(): Promise<void> {
+    this.cancelAutoAdvance();
+    this.pausedAt = now();
+    this.pausedWall = wall();
+    await this.worker.pausePlayback();
+  }
+
+  /** Continue a paused track. Caller holds playbackLock. */
+  async resume(): Promise<void> {
+    // Shift the start times by the pause length so ETA, auto-advance
+    // and the scrobbler's played time ignore the pause
+    this.currentTrackStartedAt = this.currentTrackStartedAt! + now() - this.pausedAt!;
+    if (this.activePlay && this.pausedWall !== null) this.activePlay.startedAt += wall() - this.pausedWall;
+    this.pausedAt = null;
+    this.pausedWall = null;
+    await this.worker.resumePlayback();
+    this.armRemaining();
+  }
+
+  /** Continue the current track from `target` seconds, staying paused if it was. No scrobbler events:
+   *  it is the same play. Caller holds playbackLock. */
+  async seek(target: number): Promise<void> {
+    const track = this.tracks.current!;
+    const paused = this.pausedAt !== null;
+    this.cancelAutoAdvance();
+    this.cancelPlaybackWait();
+    await this.worker.stopPlayback(true, 3000);
+    const [generation, sourceRef] = await this.playTrackInWorker(track, false, { start: target, paused });
+    this.watchPlayback(generation, sourceRef);
+    this.armRemaining(generation, sourceRef);
+  }
+
+  /** Drop everything upcoming, also what isn't loaded yet; the current track plays on. Caller holds
+   *  playbackLock. Returns how many tracks were dropped. */
+  clearUpcoming(): number {
+    const pending = this.backgroundLoadAlive() ? (this.pendingSources?.length ?? 0) + (this.loadingSource ? 1 : 0) : 0;
+    const dropped = [...this.tracks.queue];
+    this.cancelBackgroundLoad();
+    this.tracks.clearQueue();
+    for (const track of dropped) this.library.maybeDeleteTrackFile(track, "after_playback");
+    return dropped.length + pending;
   }
 
   /** Skip the current track. Caller holds playbackLock. */

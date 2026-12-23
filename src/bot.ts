@@ -35,7 +35,7 @@ const PRIORITY: Record<Priority, number> = { critical: 0, normal: 1, noisy: 2 };
 const COMMANDS = new Set([
   "help", "config", "defaults", "join", "leave", "play", "playnext", "search", "remove", "lang", "queue", "nowplaying",
   "diag", "audio", "normalize", "fadein", "volume", "history", "save", "queues", "deletequeue", "renamequeue", "load",
-  "skip", "loop", "shuffle", "pause", "resume", "stop", "status",
+  "skip", "loop", "shuffle", "pause", "resume", "stop", "status", "seek", "clear",
 ]);
 
 const ALIASES = new Map(Object.entries({
@@ -43,7 +43,7 @@ const ALIASES = new Map(Object.entries({
   rm: "remove", language: "lang", q: "queue", np: "nowplaying", d: "diag", a: "audio", norm: "normalize", fi: "fadein",
   v: "volume", hist: "history", s: "skip", lp: "loop", ps: "pause", unpause: "resume", rs: "resume", sh: "shuffle",
   random: "shuffle", rnd: "shuffle", x: "stop", st: "status", sv: "save", ld: "load", qs: "queues", dq: "deletequeue",
-  rq: "renamequeue", cfg: "config", df: "defaults",
+  rq: "renamequeue", cfg: "config", df: "defaults", sk: "seek", cl: "clear",
 }));
 
 interface OutboundMessage {
@@ -146,6 +146,15 @@ function sumKnownDurations(tracks: unknown[]): number | null {
 }
 
 const parseIntArg = (raw: string): number | null => (/^\s*[+-]?\d+(_\d+)*\s*$/.test(raw) ? Number(raw.trim().replaceAll("_", "")) : null);
+
+/** `90`, `1:30`, `1:02:03` (absolute) or with a leading +/- (relative), in seconds. */
+export function parseSeek(raw: string): { seconds: number; relative: boolean } | null {
+  const m = /^([+-])?(\d{1,7})((?::[0-5]?\d){0,2})$/.exec(raw.trim());
+  if (!m) return null;
+  let seconds = Number(m[2]);
+  for (const part of (m[3] as string).split(":").filter(Boolean)) seconds = seconds * 60 + Number(part);
+  return { seconds: m[1] === "-" ? -seconds : seconds, relative: m[1] !== undefined };
+}
 
 /** str.split(maxsplit=1) */
 function splitOnce(text: string): string[] {
@@ -713,8 +722,8 @@ export class IntegratedBot {
       this.sendMessage(roomId, this.t(roomId, "unknown_command_help", { prefix: this.prefix }));
       return;
     }
-    if (command === "load") {
-      // Replaces the queue: one at a time with `play` (which takes this lock itself).
+    if (command === "load" || command === "clear") {
+      // Replaces or empties the queue: one at a time with `play` (which takes this lock itself).
       await this.player(roomId).playRequestLock.run(() => this.command(roomId, command, args));
       return;
     }
@@ -820,6 +829,8 @@ export class IntegratedBot {
         const player = this.player(room);
         if (!player.tracks.current) return reply("nothing_currently_playing");
         let line = formatTrackLine(`▶️ ${t("now_prefix")} `, player.tracks.current);
+        if (player.tracks.loopMode) line += ` ${t("looping")}`;
+        else if (player.tracks.loopQueue) line += ` ${t("looping_queue")}`;
         const next = player.nextTrackTitle();
         if (next) line += `\n${t("up_next", { title: next })}`;
         this.sendMessage(room, line);
@@ -1005,16 +1016,47 @@ export class IntegratedBot {
       case "loop": {
         const player = this.requireJoined(room, `${prefix} loop`);
         if (!player) return;
-        if (player.tracks.toggleLoop()) {
+        const mode = args.trim().toLowerCase();
+        const wasTrackLoop = player.tracks.loopMode;
+        if (mode === "queue") {
+          player.tracks.loopMode = false;
+          player.tracks.loopQueue = true;
+          if (wasTrackLoop) player.armRemaining();
+          return reply("loop_queue_on");
+        }
+        if (mode === "off") {
+          player.tracks.loopMode = false;
+          player.tracks.loopQueue = false;
+        } else if (player.tracks.toggleLoop()) {
           player.cancelAutoAdvance();
           return reply("loop_on");
         }
         reply("loop_off");
-        const current = player.tracks.current;
-        if (current && current.duration !== null && current.duration !== undefined) {
-          player.armAutoAdvance(current.duration, player.playbackGeneration, RoomPlayer.trackSourceRef(current));
-        }
+        if (wasTrackLoop) player.armRemaining();
         return;
+      }
+      case "seek": {
+        const target = parseSeek(args);
+        if (!target) return reply("usage_seek", { prefix });
+        const player = this.requireJoined(room, `${prefix} seek`);
+        if (!player) return;
+        const answer = await player.playbackLock.run(async () => {
+          const current = player.tracks.current;
+          if (!current || player.currentTrackStartedAt === null) return t("nothing_playing");
+          const to = Math.max(0, target.relative ? Math.round(player.position()) + target.seconds : target.seconds);
+          if (current.duration !== null && current.duration !== undefined && to >= current.duration) {
+            return t("seek_past_end", { duration: formatDuration(current.duration) });
+          }
+          await player.seek(to);
+          return t("seeked", { position: formatDuration(to) });
+        });
+        this.sendMessage(room, answer);
+        return;
+      }
+      case "clear": {
+        const player = this.player(room);
+        const count = await player.playbackLock.run(() => player.clearUpcoming());
+        return reply(count ? "queue_cleared" : "nothing_to_clear", { count });
       }
       case "stop": {
         const player = this.requireJoined(room, `${prefix} stop`);
@@ -1028,7 +1070,7 @@ export class IntegratedBot {
           t("status_online"),
           t("status_worker", { state: player.worker.state }),
           t("status_queue", { count: player.tracks.queue.length }),
-          t("status_loop", { state: onoff(player.tracks.loopMode) }),
+          t("status_loop", { state: player.tracks.loopQueue ? t("loop_state_queue") : onoff(player.tracks.loopMode) }),
           t("status_timer", { state: t(player.autoAdvanceActive() ? "active" : "inactive") }),
           t("status_preroll", { seconds: this.library.prerollSilence }),
           t("status_normalize", { state: onoff(player.normalizeAudio) }),
@@ -1059,7 +1101,7 @@ export class IntegratedBot {
     const lines = [t("queue_header"), ""];
     let known = true, eta = 0;
     if (current) {
-      const loop = player.tracks.loopMode ? ` ${t("looping")}` : "";
+      const loop = player.tracks.loopMode ? ` ${t("looping")}` : player.tracks.loopQueue ? ` ${t("looping_queue")}` : "";
       lines.push(formatTrackLine(`${t("now_prefix")} `, current) + loop, "");
       const remaining = player.currentTrackRemainingSeconds();
       if (remaining === null) known = false;
@@ -1276,25 +1318,11 @@ export class IntegratedBot {
       const paused = player.pausedAt !== null;
       if (command === "pause" && !paused) {
         if (!player.tracks.current || player.currentTrackStartedAt === null) return t("nothing_playing");
-        player.cancelAutoAdvance();
-        player.pausedAt = now();
-        player.pausedWall = Date.now() / 1000;
-        await player.worker.pausePlayback();
+        await player.pause();
         return t("paused", { prefix: this.prefix });
       }
       if (!paused) return t("not_paused");
-      // Shift the start times by the pause length so ETA, auto-advance
-      // and the scrobbler's played time ignore the pause
-      player.currentTrackStartedAt = player.currentTrackStartedAt! + now() - player.pausedAt!;
-      if (player.activePlay && player.pausedWall !== null) player.activePlay.startedAt += Date.now() / 1000 - player.pausedWall;
-      player.pausedAt = null;
-      player.pausedWall = null;
-      await player.worker.resumePlayback();
-      const current = player.tracks.current;
-      if (current && current.duration !== null && current.duration !== undefined) {
-        const elapsed = now() - player.currentTrackStartedAt;
-        player.armAutoAdvance(Math.max(0, current.duration - elapsed), undefined, RoomPlayer.trackSourceRef(current));
-      }
+      await player.resume();
       return t("resumed");
     });
     this.sendMessage(room, answer);
