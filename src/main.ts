@@ -41,7 +41,7 @@ async function main(): Promise<void> {
   try {
     config = loadConfig();
     if (!credentialsExist(SDK_DIR)) {
-      throw new ConfigError(`No login at ${credentialsPath(SDK_DIR)}. Run the setup first: node src/setup.ts (see "Upgrading from the Python version" in the README if you ran the Python bot before).`);
+      throw new ConfigError(`No login at ${credentialsPath(SDK_DIR)}. Run the setup first: ${process.env["BOT_IN_DOCKER"] ? "docker compose run --rm -it musicbot node src/setup.ts" : "node src/setup.ts"} (see "Upgrading from the Python version" in the README if you ran the Python bot before).`);
     }
     requireLogin(config);
   } catch (e) {
