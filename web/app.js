@@ -4,7 +4,10 @@
 
 const token = location.hash.slice(1);
 const $ = (id) => document.getElementById(id);
-const wide = matchMedia("(min-width: 800px)");
+/** the queue has a column of its own; below that it is a tab */
+const wide = matchMedia("(min-width: 1100px)");
+/** one column with a mini player that opens */
+const narrow = matchMedia("(max-width: 799px)");
 const dark = matchMedia("(prefers-color-scheme: dark)");
 
 let texts = {};
@@ -59,6 +62,9 @@ const ICONS = {
   back: ["M15 5l-7 7 7 7"],
   down: ["M5 9l7 7 7-7"],
   close: ["M6 6l12 12M18 6L6 18"],
+  now: ["M8 5.5v13l10.5-6.5z", true],
+  next: ["M4 6h16M4 12h7M4 18h7M15 11l5 3.5-5 3.5z"],
+  end: ["M12 5v14M5 12h14"],
   handle: ["M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"],
   note: ["M9 18V6l10-2v12M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM19 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"],
   radio: ["M4 10h16v10H4zM7 10l10-6M8 15a1.5 1.5 0 1 0 0-.1M14 13.5h3M14 16.5h3"],
@@ -362,6 +368,7 @@ function render() {
   if (!dragging.has($("volume"))) {
     $("volume").value = state.volume;
     $("volume-value").textContent = `${state.volume}%`;
+    paint($("volume"));
   }
   tickPosition();
   renderQueue();
@@ -374,6 +381,7 @@ function renderArt(track) {
   const box = $("art");
   if (id === shownCover && box.firstChild) return;
   shownCover = id;
+  $("backdrop").replaceChildren();
   box.dataset.cover = id ?? "";
   box.replaceChildren(icon(track?.radio ? "radio" : "note"));
   if (!id) return accent(null);
@@ -383,6 +391,7 @@ function renderArt(track) {
     const image = el("img", { src: url, alt: "" });
     image.addEventListener("load", () => accent(image));
     box.replaceChildren(image);
+    $("backdrop").replaceChildren(el("img", { src: url, alt: "" }));
   });
 }
 
@@ -403,7 +412,11 @@ function tickPosition() {
   slider.value = Math.floor(at);
   $("elapsed").textContent = state?.track ? time(at) : "";
   slider.setAttribute("aria-valuetext", `${time(at)} / ${time(duration)}`);
+  paint(slider);
 }
+
+/** How far the slider is filled, for the style sheet. */
+const paint = (input) => input.style.setProperty("--done", `${(100 * (input.value - input.min)) / (input.max - input.min)}%`);
 
 function renderQueue() {
   if (drag) return; // drawn when the row is let go
@@ -502,12 +515,11 @@ function renderHistory() {
 }
 
 const addButton = (when, body) => {
-  const button = el("button", { type: "button", class: "small", text: t(`short_${when}`), label: t(when) });
-  button.addEventListener("click", () => act(body(when), button));
+  const button = iconButton(when, t(when), () => act(body(when), button));
   return button;
 };
 
-/** The buttons of a row that adds something: a line of their own on a narrow screen. */
+/** The buttons of a row that adds something. */
 const adds = (...buttons) => el("span", { class: "adds" }, ...buttons);
 
 // ── menus ────────────────────────────────────────────────────────────────────
@@ -798,6 +810,7 @@ const dragging = new Set();
 function slider(input, label_, done) {
   input.addEventListener("input", () => {
     dragging.add(input);
+    paint(input);
     $(label_).textContent = input === $("volume") ? `${input.value}%` : time(Number(input.value));
   });
   input.addEventListener("change", async () => {
@@ -810,10 +823,8 @@ function slider(input, label_, done) {
 function wire() {
   for (const node of document.querySelectorAll("[data-icon]")) node.prepend(icon(node.dataset.icon));
   for (const button of $("tabs").children) button.addEventListener("click", () => show(button.dataset.tab));
-  wide.addEventListener("change", () => {
-    $("player").classList.remove("open");
-    show(tab);
-  });
+  wide.addEventListener("change", () => show(tab));
+  narrow.addEventListener("change", () => $("player").classList.remove("open"));
 
   const toggle = () => state?.track && act({ action: state.paused ? "resume" : "pause" });
   $("play").addEventListener("click", toggle);
@@ -824,7 +835,7 @@ function wire() {
   slider($("position"), "elapsed", (value) => act({ action: "seek", position: value }));
   slider($("volume"), "volume-value", (value) => act({ action: "volume", percent: value }));
 
-  $("player-open").addEventListener("click", () => !wide.matches && $("player").classList.add("open"));
+  $("player-open").addEventListener("click", () => narrow.matches && $("player").classList.add("open"));
   $("player-close").addEventListener("click", () => $("player").classList.remove("open"));
   $("menu-button").addEventListener("click", (event) => openMenu(event.currentTarget, [
     [t("stop"), async () => (await confirmed(t("stop_confirm"))) && act({ action: "stop" })],

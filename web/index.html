@@ -10,6 +10,7 @@
   <script type="module" src="app.js"></script>
 </head>
 <body>
+  <div id="backdrop" aria-hidden="true"></div>
   <div id="app" hidden>
     <header>
       <img src="icon.svg" alt="" width="32" height="32">
@@ -99,17 +100,17 @@
           <span id="artist" class="clip muted"></span>
         </span>
       </button>
+      <div class="seek">
+        <span id="elapsed" class="time muted"></span>
+        <input type="range" id="position" min="0" max="1" step="1" value="0" data-label="position">
+        <span id="length" class="time muted"></span>
+      </div>
       <div class="controls">
         <button type="button" class="icon" id="shuffle" data-icon="shuffle" data-label="shuffle"></button>
         <button type="button" class="icon" id="prev" data-icon="prev" data-label="prev"></button>
         <button type="button" class="icon big" id="play" data-icon="play" data-label="play"></button>
         <button type="button" class="icon" id="skip" data-icon="skip" data-label="skip"></button>
         <button type="button" class="icon" id="loop" data-icon="loop" data-label="loop_off"></button>
-      </div>
-      <div class="seek">
-        <span id="elapsed" class="time muted"></span>
-        <input type="range" id="position" min="0" max="1" step="1" value="0" data-label="position">
-        <span id="length" class="time muted"></span>
       </div>
       <div class="volume">
         <span data-icon="volume" aria-hidden="true"></span>

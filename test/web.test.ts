@@ -511,7 +511,7 @@ describe("the wire", () => {
     const used = [...page["/"]!.matchAll(/data-(?:text|label|placeholder)="([a-z_]+)"/g), ...page["/app.js"]!.matchAll(/\bt\("([a-z_]+)"[,)]/g)].map((m) => m[1]!);
     const strings = await (await fetch(url(r, "/strings.json"))).json() as Record<string, Record<string, unknown>>;
     for (const lang of ["en", "ru"]) {
-      for (const key of [...used, "loop_off", "loop_queue", "loop_track", "short_now", "short_next", "short_end", "now", "next", "end"]) {
+      for (const key of [...used, "loop_off", "loop_queue", "loop_track", "now", "next", "end"]) {
         assert.ok(strings[lang]![key], `${lang}: ${key}`);
       }
       assert.ok(String(strings[lang]!["expired_text"]).includes("!m web"));
