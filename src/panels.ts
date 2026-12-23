@@ -56,6 +56,8 @@ export class Panels {
   private readonly presses = new Map<string, { eventId: string; key: string; sender: string }>();
   /** old "now playing" messages until they are marked as played */
   private readonly retiring = new Set<NowPlaying>();
+  /** by room: a picture made ready before its track plays */
+  private readonly prepared = new Map<string, { url: string; content: Promise<Record<string, unknown>> }>();
   private readonly jobs = new WorkQueue<Job>();
   private worker: Task | null = null;
   private closed = false;
@@ -99,20 +101,37 @@ export class Panels {
     else this.publish(post, { msgtype: "m.text", body: text });
   }
 
-  private async publishWithCover(post: Post, text: string, url: string, size: "large" | "small"): Promise<void> {
-    const prepare = async (): Promise<Record<string, unknown>> => {
-      const cover: Cover = await fetchCover(url, size, this.bot.config.PROXY, tunables.coverWaitMs);
-      const source = await this.bot.matrix.uploadImage(post.roomId, cover.data, "image/jpeg");
-      return {
-        msgtype: "m.image", body: text, filename: "cover.jpg", ...source,
-        info: { w: cover.width, h: cover.height, size: cover.data.length, mimetype: "image/jpeg" },
-      };
+  /** Make the picture ready while the bot is still joining the call. */
+  prepareCover(roomId: string, url: string | undefined): void {
+    const size = this.bot.config.COVER;
+    if (this.closed || size === "none" || !url) return;
+    const content = this.coverContent(roomId, url, size);
+    content.catch(() => {}); // reported when the message goes out
+    this.prepared.set(roomId, { url, content });
+  }
+
+  /** The m.image content, without its text. */
+  private async coverContent(roomId: string, url: string, size: "large" | "small"): Promise<Record<string, unknown>> {
+    const start = performance.now();
+    const cover: Cover = await fetchCover(url, size, this.bot.config.PROXY, tunables.coverWaitMs);
+    const made = performance.now();
+    const source = await this.bot.matrix.uploadImage(roomId, cover.data, "image/jpeg");
+    log.info(`Cover ready: made in ${Math.round(made - start)} ms, uploaded in ${Math.round(performance.now() - made)} ms`);
+    return {
+      msgtype: "m.image", filename: "cover.jpg", ...source,
+      info: { w: cover.width, h: cover.height, size: cover.data.length, mimetype: "image/jpeg" },
     };
+  }
+
+  private async publishWithCover(post: Post, text: string, url: string, size: "large" | "small"): Promise<void> {
+    const ready = this.prepared.get(post.roomId);
+    this.prepared.delete(post.roomId);
+    const picture = ready?.url === url ? ready.content : this.coverContent(post.roomId, url, size);
     const waiting = new AbortController();
     let content: Record<string, unknown> = { msgtype: "m.text", body: text };
     try {
       content = await Promise.race([
-        prepare(),
+        picture.then((c) => ({ ...c, body: text })),
         sleep(tunables.coverWaitMs, waiting.signal).then(() => { throw new Error("not ready in time"); }),
       ]);
     } catch (e) {

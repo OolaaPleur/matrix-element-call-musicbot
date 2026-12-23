@@ -496,7 +496,12 @@ export class RoomPlayer {
 
     let joinOk: boolean, resolved: Result<StreamSource>;
     try {
-      [joinOk, resolved] = await Promise.all([this.bot.joinCall(this), this.library.resolveStreamSource(args)]);
+      const resolving = this.library.resolveStreamSource(args).then((r) => {
+        // Joining takes longer: the cover gets ready meanwhile.
+        if (r[0] && !r[1].live) this.bot.panels.prepareCover(this.roomId, r[1].thumbnail);
+        return r;
+      });
+      [joinOk, resolved] = await Promise.all([this.bot.joinCall(this), resolving]);
     } catch (e) {
       log.warn(`Stream-first resolve failed, falling back to file download: ${errText(e)}`);
       return false;

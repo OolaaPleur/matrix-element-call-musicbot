@@ -185,6 +185,28 @@ describe("the cover", () => {
     }
   });
 
+  it("of the first song is made ready while the bot still joins, and uploaded once", async () => {
+    const r = make({ cover: "large", extra: { audio: "stream_first_idle = true\nstream_prefetch_current = false" } });
+    r.bot.library.resolveStreamSource = async () => [true, {
+      title: "one", duration: 60, source_url: "https://example.invalid/one_600", stream_url: "https://example.invalid/s", artist: "Artist",
+      track: "one", album: "", channel: "", thumbnail: `${base}/pic.png`,
+    }];
+    const join = r.bot.joinCall.bind(r.bot);
+    let uploadedBeforeJoin = 0;
+    r.bot.joinCall = async (...args) => {
+      await sleep(700);
+      uploadedBeforeJoin = r.matrix.uploads.length;
+      return join(...args);
+    };
+    await r.cmd(A, "play one");
+    await r.settle();
+    assert.equal(uploadedBeforeJoin, 1);
+    const image = r.sent().find((c) => c["msgtype"] === "m.image")!;
+    assert.match(String(image["body"]), /Now playing: Artist - one/);
+    assert.equal(image["url"], "mxc://example.invalid/1");
+    assert.equal(r.matrix.uploads.length, 1);
+  });
+
   it("skipped before the picture was ready: only says that it played", async () => {
     const r = make({ cover: "large" });
     r.thumbnail("/slow.png");
