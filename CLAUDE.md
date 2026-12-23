@@ -65,7 +65,7 @@ Exit codes: 0 clean stop; **78** = not set up / bad config / access token reject
 - `data/playback_state.json` (0600, atomic): per room current, position, queue, pending, loop, who paused; written on changes and every 15 s in a call, stream URLs left out. Unreadable = moved to `.corrupt`. Also `nowPlaying` (messages not yet marked as played), kept even with resume off
 
 ### Messages with covers and buttons (`src/panels.ts`, `src/cover.ts`)
-- `Panels.announce()` is the only way "now playing" is sent; `retireNowPlaying()` the only way it ends (edit to "Played: …", bot's reactions redacted). The same `Track` object again (loop round, resync) keeps its message: call `retireNowPlaying` on every other way a track can end
+- `Panels.announce()` is the only way "now playing" is sent; `retireNowPlaying()` the only way it ends (edit to "Played: …"; the buttons stay visible but do nothing: removing them cost too much of the rate limit). The same `Track` object again (loop round, resync) keeps its message: call `retireNowPlaying` on every other way a track can end
 - Button reactions go through their own queue after all texts; a 429 there waits without holding up anything. The registry (event id → message) is in memory and bounded; after a restart old buttons do nothing
 - A press runs the same code as the typed command (`bot.pressButton`). For ⏸️ 🔁 ◀️ ▶️ a redaction of the reaction is a press too
 - Cover: yt-dlp `thumbnail`, fetched through the address check (through `audio.proxy` if set), ffmpeg to JPEG; not ready in 5 s = text message. `MatrixPort.uploadImage` encrypts in encrypted rooms

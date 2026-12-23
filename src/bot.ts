@@ -361,7 +361,7 @@ export class IntegratedBot {
     });
     // Pressed twice at once: the second finds it retired.
     if (post.retired) return;
-    this.panels.remove(post);
+    this.panels.retire(post);
     if (removed) this.panels.edit(post.roomId, post.eventId!, this.t(post.roomId, "queue_removed", { title: displayTitle(post.track!) }));
     this.stateChanged();
   }

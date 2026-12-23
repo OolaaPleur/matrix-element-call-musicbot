@@ -20,8 +20,6 @@ const from = (room: string, type: string): RawEvent[] => aliceU.events.filter((e
 const bodies = (room: string): string[] => from(room, "m.room.message").map((e) => String(e.content["body"]));
 const relation = (e: RawEvent): { rel_type?: string; event_id?: string; key?: string } => (e.content["m.relates_to"] ?? {}) as never;
 const reactionsOn = (room: string, id: string): RawEvent[] => from(room, "m.reaction").filter((e) => relation(e).event_id === id);
-const redacted = (room: string, id: string): boolean =>
-  from(room, "m.room.redaction").some((e) => (e["redacts"] ?? e.content["redacts"]) === id);
 
 async function reply(room: string, after: number, re: RegExp): Promise<string> {
   return waitFor(`reply ${re}`, () => bodies(room).slice(after).find((x) => re.test(x)), 30000)
@@ -78,7 +76,7 @@ async function checkRoom(room: string, encrypted: boolean): Promise<void> {
   await press(room, message.event_id, "⏭️", encrypted);
   const edit = await waitFor("the edit", () => from(room, "m.room.message").find((e) => relation(e).rel_type === "m.replace" && relation(e).event_id === message.event_id), 30000);
   assert.match(String((edit.content["m.new_content"] as { body: string }).body), /^Played: Test Artist - Song/);
-  for (const b of buttons) await waitFor("button removed", () => redacted(room, b.event_id), 30000);
+  assert.equal(from(room, "m.room.redaction").length, 0, "the bot removes no buttons");
 }
 
 describe("covers and buttons end to end", () => {
@@ -130,11 +128,10 @@ describe("covers and buttons end to end", () => {
     await cmd(room, "!m play first", /Now playing/);
     await cmd(room, "!m play second", /Queued/);
     const queued = from(room, "m.room.message").findLast((e) => /Queued/.test(String(e.content["body"])))!;
-    const remove = await waitFor("❌", () => reactionsOn(room, queued.event_id)[0], 30000);
+    await waitFor("❌", () => reactionsOn(room, queued.event_id)[0], 30000);
     const n = bodies(room).length;
     await press(room, queued.event_id, "❌", false);
     await reply(room, n, /Removed from the queue: Test Artist - Song second/);
-    await waitFor("❌ removed", () => redacted(room, remove.event_id), 30000);
     await cmd(room, "!m stop", /Stopped/);
     await cmd(room, "!m leave", /Left Element Call/);
   });

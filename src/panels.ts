@@ -1,6 +1,6 @@
 // The bot's messages that change later or carry buttons (reactions the bot puts under its own message):
 // "now playing" with its cover, search results, queue pages and "added to queue". What a button does is
-// the bot's (`pressButton`); here is which message has which buttons, and how they come and go.
+// the bot's (`pressButton`); here is which message has which buttons, and how long they work.
 import { CancelledError, Task, WorkQueue, settledWithin, sleep } from "./aio.ts";
 import type { IntegratedBot } from "./bot.ts";
 import { fetchCover, type Cover } from "./cover.ts";
@@ -30,8 +30,7 @@ export interface Post {
   roomId: string;
   buttons: string[];
   eventId: string | null;
-  /** plain emoji -> the bot's reaction event */
-  reactions: Map<string, string>;
+  /** its buttons do nothing any more; they stay visible, as each removal would cost an event of the rate limit */
   retired: boolean;
   /** now, added */
   track?: Track;
@@ -41,16 +40,11 @@ export interface Post {
   page?: number;
 }
 
-interface Retiring extends NowPlaying {
-  edited: boolean;
-}
-
 interface Job {
   what: string;
   /** dropped if this message is retired before the job's turn */
   post?: Post;
   run: () => Promise<void>;
-  done?: () => void;
 }
 
 export class Panels {
@@ -61,7 +55,7 @@ export class Panels {
   private readonly posts = new Map<string, Post>();
   private readonly presses = new Map<string, { eventId: string; key: string; sender: string }>();
   /** old "now playing" messages until they are marked as played */
-  private readonly retiring = new Set<Retiring>();
+  private readonly retiring = new Set<NowPlaying>();
   private readonly jobs = new WorkQueue<Job>();
   private worker: Task | null = null;
   private closed = false;
@@ -97,7 +91,7 @@ export class Panels {
     this.retireNowPlaying(roomId);
     const post: Post = {
       kind: "now", roomId, track, buttons: this.buttonsOn ? [PAUSE, SKIP, LOOP] : [],
-      eventId: null, reactions: new Map(), retired: false,
+      eventId: null, retired: false,
     };
     this.live.set(roomId, post);
     const size = this.bot.config.COVER;
@@ -132,7 +126,7 @@ export class Panels {
   }
 
   /** The track of this room's "now playing" message is over (ended, skipped, stopped, left, failed):
-   *  the message becomes "Played: ..." and the bot's buttons go. Everything about that is here. */
+   *  the message becomes "Played: ..." and its buttons stop working. Everything about that is here. */
   retireNowPlaying(roomId: string): void {
     const post = this.live.get(roomId);
     if (!post) return;
@@ -140,9 +134,7 @@ export class Panels {
     post.retired = true;
     if (!post.eventId) return; // not out yet: `published` comes back here
     this.posts.delete(post.eventId);
-    this.markPlayed({
-      roomId, eventId: post.eventId, title: displayTitle(post.track!), reactions: [...post.reactions.values()],
-    });
+    this.markPlayed({ roomId, eventId: post.eventId, title: displayTitle(post.track!) });
   }
 
   private playedText(roomId: string, title: string): string {
@@ -150,30 +142,18 @@ export class Panels {
   }
 
   private markPlayed(message: NowPlaying): void {
-    const entry: Retiring = { ...message, reactions: [...message.reactions], edited: false };
-    this.retiring.add(entry);
-    const finished = (): void => {
-      if (entry.edited && !entry.reactions.length && this.retiring.delete(entry)) this.bot.stateChanged();
-    };
-    this.edit(entry.roomId, entry.eventId, this.playedText(entry.roomId, entry.title), () => {
-      entry.edited = true;
-      finished();
+    this.retiring.add(message);
+    this.edit(message.roomId, message.eventId, this.playedText(message.roomId, message.title), () => {
+      if (this.retiring.delete(message)) this.bot.stateChanged();
     });
-    for (const id of message.reactions) {
-      this.redact(entry.roomId, id, () => {
-        entry.reactions.splice(entry.reactions.indexOf(id), 1);
-        finished();
-      });
-    }
     this.bot.stateChanged();
   }
 
   /** What has to survive a crash: messages still to be marked as played. */
   persisted(): NowPlaying[] {
-    const live = [...this.live.values()].filter((p) => p.eventId).map((p) => ({
-      roomId: p.roomId, eventId: p.eventId!, title: displayTitle(p.track!), reactions: [...p.reactions.values()],
-    }));
-    return [...live, ...[...this.retiring].map(({ edited: _edited, ...m }) => ({ ...m, reactions: [...m.reactions] }))];
+    const live = [...this.live.values()].filter((p) => p.eventId)
+      .map((p) => ({ roomId: p.roomId, eventId: p.eventId!, title: displayTitle(p.track!) }));
+    return [...live, ...this.retiring];
   }
 
   /** Messages a previous run left behind. */
@@ -186,9 +166,13 @@ export class Panels {
   /** A search result, queue page or "added to queue" message. */
   send(roomId: string, text: string, post: Pick<Post, "kind" | "buttons" | "track" | "urls" | "page">, ttlSeconds = 0): void {
     if (!this.buttonsOn || !post.buttons.length) return this.bot.sendMessage(roomId, text);
-    const full: Post = { ...post, roomId, eventId: null, reactions: new Map(), retired: false };
+    const full: Post = { ...post, roomId, eventId: null, retired: false };
+    // Only the latest queue message turns its pages.
+    if (post.kind === "queue") {
+      for (const old of [...this.posts.values()]) if (old.kind === "queue" && old.roomId === roomId) this.retire(old);
+    }
     this.publish(full, { msgtype: "m.text", body: text });
-    if (ttlSeconds) setTimeout(() => this.remove(full), ttlSeconds * 1000).unref();
+    if (ttlSeconds) setTimeout(() => this.retire(full), ttlSeconds * 1000).unref();
   }
 
   /** Change the text of one of the bot's messages. */
@@ -200,18 +184,16 @@ export class Panels {
     }, sent);
   }
 
-  /** Take the buttons away. */
-  remove(post: Post): void {
+  /** Its buttons stop working. */
+  retire(post: Post): void {
     post.retired = true;
     if (post.eventId) this.posts.delete(post.eventId);
-    for (const id of post.reactions.values()) this.redact(post.roomId, id);
-    post.reactions.clear();
   }
 
-  /** ❌ goes once its track no longer waits (started, cleared): it could not do anything any more. */
+  /** ❌ is over once its track no longer waits (started, cleared), also if `loop queue` puts it back. */
   sweepAdded(): void {
     for (const post of [...this.posts.values()]) {
-      if (post.kind === "added" && !this.bot.isQueued(post.track!)) this.remove(post);
+      if (post.kind === "added" && !this.bot.isQueued(post.track!)) this.retire(post);
     }
   }
 
@@ -222,7 +204,7 @@ export class Panels {
   private published(post: Post, eventId: string): void {
     post.eventId = eventId;
     if (post.retired) {
-      if (post.kind === "now") this.markPlayed({ roomId: post.roomId, eventId, title: displayTitle(post.track!), reactions: [] });
+      if (post.kind === "now") this.markPlayed({ roomId: post.roomId, eventId, title: displayTitle(post.track!) });
       return;
     }
     if (!post.buttons.length || (post.kind === "added" && !this.bot.isQueued(post.track!))) return this.bot.stateChanged();
@@ -236,19 +218,11 @@ export class Panels {
         what: `button ${emoji}`,
         post,
         run: async () => {
-          const id = await this.bot.matrix.react(post.roomId, eventId, emoji);
-          // Retired while it was on its way.
-          if (post.retired) return this.redact(post.roomId, id);
-          post.reactions.set(plainEmoji(emoji), id);
-          if (post.kind === "now") this.bot.stateChanged();
+          await this.bot.matrix.react(post.roomId, eventId, emoji);
         },
       });
     }
     this.bot.stateChanged();
-  }
-
-  private redact(roomId: string, eventId: string, done?: () => void): void {
-    this.jobs.put({ what: "removing a button", run: () => this.bot.matrix.redact(roomId, eventId), ...(done ? { done } : {}) });
   }
 
   /** Buttons go out after all texts, one at a time; a rate limit only holds up buttons. */
@@ -274,7 +248,6 @@ export class Panels {
         if (e instanceof CancelledError) throw e;
         log.warn(`${job.what} failed: ${errText(e)}`);
       } finally {
-        job.done?.();
         this.jobs.done();
       }
     }
@@ -311,8 +284,7 @@ export class Panels {
     this.closed = true;
     for (const roomId of [...this.live.keys()]) this.retireNowPlaying(roomId);
     if (this.worker) {
-      const drained = this.bot.messagesSent().then(() => this.jobs.join());
-      if (!(await settledWithin(drained, tunables.drainMs))) log.warn("Shutdown: not all messages could be marked as played");
+      if (!(await settledWithin(this.bot.messagesSent(), tunables.drainMs))) log.warn("Shutdown: not all messages could be marked as played");
       this.worker.cancel();
     }
   }

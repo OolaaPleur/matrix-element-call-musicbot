@@ -39,13 +39,10 @@ export interface NowPlaying {
   roomId: string;
   eventId: string;
   title: string;
-  /** the bot's button reactions under it */
-  reactions: string[];
 }
 
 const isMessage = (v: unknown): v is NowPlaying =>
-  isDict(v) && typeof v["roomId"] === "string" && typeof v["eventId"] === "string" && typeof v["title"] === "string" &&
-  Array.isArray(v["reactions"]) && v["reactions"].every((r) => typeof r === "string");
+  isDict(v) && typeof v["roomId"] === "string" && typeof v["eventId"] === "string" && typeof v["title"] === "string";
 
 /** The messages of the saved state; an unreadable file is `loadState`'s business. */
 export function loadNowPlaying(path: string): NowPlaying[] {

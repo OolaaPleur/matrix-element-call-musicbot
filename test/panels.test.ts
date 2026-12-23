@@ -48,7 +48,7 @@ interface Panel extends Rig {
   sent(room?: string): Record<string, unknown>[];
   /** event id of the latest message whose body matches */
   id(re: RegExp, room?: string): string;
-  /** the buttons the bot has put under a message and not removed */
+  /** the buttons the bot has put under a message */
   buttons(eventId: string): string[];
   settle(): Promise<void>;
   press(eventId: string, emoji: string, o?: { room?: string; sender?: string; history?: boolean; ts?: number }): Promise<string>;
@@ -78,7 +78,7 @@ function make(o: { cover?: string; buttons?: boolean; dir?: string; extra?: Reco
     assert.ok(i >= 0, `no message ${re}: ${r.texts(room).join(" | ")}`);
     return `$${i + 1}`;
   };
-  r.buttons = (eventId) => matrix.reactions.filter((x) => x.eventId === eventId && !matrix.redacted.includes(x.id)).map((x) => x.emoji);
+  r.buttons = (eventId) => matrix.reactions.filter((x) => x.eventId === eventId).map((x) => x.emoji);
   const jobs = (r.bot.panels as unknown as { jobs: { join(): Promise<void> } }).jobs;
   r.settle = async () => {
     await sleep(60);
@@ -233,13 +233,15 @@ describe("buttons under `now playing`", () => {
 
     const skip = await r.press(first, SKIP);
     assert.equal(p.tracks.current?.title, "two_600");
-    assert.deepEqual(r.buttons(first), []);
+    assert.deepEqual(r.matrix.redacted, [], "buttons are never removed");
     assert.match(String((r.sent().find((c) => c["m.relates_to"])!["m.new_content"] as { body: string }).body), /^Played: Artist - one/);
     await r.unpress(skip);
     await r.press(first, PAUSE); // the track changed
     await r.press(first, SKIP);
+    await r.press(first, LOOP);
     assert.equal(p.tracks.current?.title, "two_600");
     assert.equal(p.pausedAt, null);
+    assert.ok(!p.tracks.loopMode);
     assert.deepEqual(r.buttons(r.id(/Now playing: Artist - two/)), [PAUSE, SKIP, LOOP]);
   });
 
@@ -330,12 +332,23 @@ describe("search, queue and `added to queue`", () => {
     await r.cmd(A, "clear");
     await r.press(id, PREVIOUS);
     assert.ok(!/Page/.test(body()) && /t0_600/.test(body()), body());
+    // a newer queue message: the old one no longer turns
+    for (let i = 30; i <= 45; i++) await r.cmd(A, `play t${i}_600`);
+    await r.cmd(A, "queue");
+    const newer = r.id(/Page 1 of 2/);
+    const edits = (): number => r.sent().filter((c) => c["m.relates_to"]).length;
+    const before = edits();
+    await r.press(id, NEXT, { sender: "@carol:x" });
+    assert.equal(edits(), before);
+    await r.press(newer, NEXT);
+    assert.equal(edits(), before + 1);
+    await r.cmd(A, "clear");
     // one page: no buttons
     await r.cmd(A, "queue");
     assert.deepEqual(r.buttons(r.id(/t0_600/)).filter((e) => e === NEXT), []);
   });
 
-  it("❌ goes when its track starts or the queue is cleared", async () => {
+  it("❌ stops working when its track starts, also if `loop queue` puts it back", async () => {
     const r = make();
     await r.cmd(A, "play one_600");
     await r.cmd(A, "play two_600");
@@ -343,14 +356,16 @@ describe("search, queue and `added to queue`", () => {
     await r.settle();
     const two = r.id(/Queued: Artist - two/), three = r.id(/Queued: Artist - three/);
     assert.deepEqual([r.buttons(two), r.buttons(three)], [[REMOVE], [REMOVE]]);
+    await r.cmd(A, "loop queue");
     await r.cmd(A, "skip");
-    await sleep(20);
-    await r.settle();
-    assert.deepEqual([r.buttons(two), r.buttons(three)], [[], [REMOVE]]);
-    await r.cmd(A, "clear");
-    await sleep(20);
-    await r.settle();
-    assert.deepEqual(r.buttons(three), []);
+    await r.cmd(A, "skip");
+    assert.deepEqual(r.titles(A), ["three_600", "one_600", "two_600"]);
+    const before = r.sent().length;
+    await r.press(two, REMOVE);
+    await r.press(three, REMOVE);
+    assert.deepEqual(r.titles(A), ["three_600", "one_600", "two_600"]);
+    assert.equal(r.sent().length, before);
+    assert.deepEqual(r.matrix.redacted, []);
   });
 
   it("❌ removes exactly that track; a track already playing keeps playing", async () => {
@@ -364,15 +379,13 @@ describe("search, queue and `added to queue`", () => {
     await r.cmd(A, "playnext four_600"); // positions move
     await r.press(two, REMOVE);
     assert.deepEqual(r.titles(A), ["one_600", "four_600", "three_600"]);
-    assert.deepEqual(r.buttons(two), []);
     assert.equal((r.sent().at(-1)!["m.new_content"] as { body: string }).body, "🗑 Removed from the queue: Artist - two_600");
     await r.cmd(A, "skip");
     await r.cmd(A, "skip");
     const before = r.sent().length;
     await r.press(three, REMOVE);
     assert.deepEqual(r.titles(A), ["three_600"]);
-    assert.deepEqual(r.buttons(three), []);
-    assert.equal(r.sent().length, before, "only the button goes");
+    assert.equal(r.sent().length, before);
   });
 });
 
@@ -384,9 +397,8 @@ describe("what a crash or shutdown leaves", () => {
     await r.cmd(A, "join");
     await r.cmd(A, "play one_600");
     await sleep(50);
-    const saved = JSON.parse(readFileSync(stateFile(r), "utf8")) as { nowPlaying: { eventId: string; reactions: string[] }[] };
+    const saved = JSON.parse(readFileSync(stateFile(r), "utf8")) as { nowPlaying: { eventId: string }[] };
     assert.equal(saved.nowPlaying[0]!.eventId, r.id(/Now playing/));
-    assert.equal(saved.nowPlaying[0]!.reactions.length, 3);
 
     // the next run finds the file as the crash left it
     const dir = tmp("mb-panels");
@@ -396,7 +408,6 @@ describe("what a crash or shutdown leaves", () => {
     await next.settle();
     const edit = next.matrix.sent.find((s) => s.content["m.relates_to"])!;
     assert.deepEqual([edit.roomId, (edit.content["m.new_content"] as { body: string }).body], [A, "Played: Artist - one_600"]);
-    assert.deepEqual(next.matrix.redacted.sort(), saved.nowPlaying[0]!.reactions.sort());
     assert.ok(!readFileSync(stateFile(next), "utf8").includes("nowPlaying"));
   });
 

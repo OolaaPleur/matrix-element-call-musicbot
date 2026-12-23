@@ -270,7 +270,7 @@ The bot reacts to some of its own messages; anybody in the room can click those 
 | Queue (more than 10 tracks) | ◀️ ▶️ turn the page |
 | Added to the queue | ❌ remove that track |
 
-In encrypted rooms the picture and the messages are encrypted; reactions (the emoji) are not, as with Element's own.
+Buttons under older messages stay visible but do nothing. In encrypted rooms the picture and the messages are encrypted; reactions (the emoji) are not, as with Element's own.
 
 ## Configuration
 
