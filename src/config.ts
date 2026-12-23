@@ -305,7 +305,7 @@ export function requireLogin(config: Config): void {
   const missing = ([["homeserver", config.MATRIX_HOMESERVER], ["user_id", config.MATRIX_USER_ID], ["access_token", config.MATRIX_ACCESS_TOKEN]] as const)
     .filter(([, v]) => !v).map(([k]) => k);
   if (missing.length) {
-    throw new ConfigError(`Missing in data/bot-sdk/credentials.json: ${missing.join(", ")}. Run \`node src/setup.ts\` first ` +
+    throw new ConfigError(`Missing in data/bot-sdk/credentials.json: ${missing.join(", ")}. Run the setup first: ${process.env["BOT_IN_DOCKER"] ? "docker compose run --rm -it musicbot node src/setup.ts" : "node src/setup.ts"} ` +
       `(see "Upgrading from the Python version" in the README if you ran the Python bot before).`);
   }
 }

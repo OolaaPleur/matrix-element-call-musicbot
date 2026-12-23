@@ -74,7 +74,7 @@ docker compose up -d
 
 Coming from the Python version (v1, before the TypeScript rewrite)? Then it takes one more step: [Upgrading from the Python version](#upgrading-from-the-python-version).
 
-If the bot still says it has no login right after a successful setup (Fedora/RHEL with SELinux, when it was started before the setup), recreate its container: `docker compose up -d --force-recreate`.
+If the bot still says it has no login (or that settings are missing) right after a successful setup (Fedora/RHEL with SELinux, when it was started before the setup), recreate its container: `docker compose up -d --force-recreate`.
 
 To change setup's answers later (another bot account, who may invite it, the cross-signing keys, the call worker device), stop the bot and run setup again: when everything is set up, it asks what to change.
 
