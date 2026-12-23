@@ -27,7 +27,7 @@ node src/main.ts
 
 Exit code 78 means "not set up yet", "bad config" or "the access token was rejected": fix that or run `node src/setup.ts` again. To change setup's answers later, stop the bot and run `node src/setup.ts`: when everything is set up, it asks what to change.
 
-Upgrading an install of the Python version: [Upgrading from the Python version](../README.md#upgrading-from-the-python-version).
+Upgrading an install of the Python version: [Upgrading from the Python version](upgrading.md#upgrading-from-the-python-version).
 
 ## systemd user service
 

@@ -16,7 +16,7 @@ Everything the bot keeps lives in `data/` (the `musicbot_data` volume with Docke
 
 `previous-account-<date>/` holds the old account's keys and devices after the setup switched the bot to another account, `previous-device-<date>/` the keys of a device that was logged out. Nothing reads them; delete them once the bot works.
 
-After an [upgrade from the Python version](../README.md#upgrading-from-the-python-version), `crypto_store/`, `device_id` and the token in `credentials.json` are the Python bot's. The new version doesn't use them; they are there to go back, and can be deleted once you won't.
+After an [upgrade from the Python version](upgrading.md#upgrading-from-the-python-version), `crypto_store/`, `device_id` and the token in `credentials.json` are the Python bot's. The new version doesn't use them; they are there to go back, and can be deleted once you won't.
 
 Downloaded tracks go to `cache/audio` (`paths.audio_dir`; the `musicbot_cache` volume with Docker). They are kept across restarts and re-downloadable, so leave them out of backups.
 
