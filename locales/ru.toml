@@ -169,6 +169,9 @@ radio_not_stream = "❌ По этой ссылке нет аудиопотока
 seek_radio = "❌ Радио нельзя перемотать"
 usage_soundcloud = "❌ Использование: {prefix} soundcloud <запрос>"
 soundcloud_fallback = "ℹ️ С YouTube не получилось, беру с SoundCloud: {title}"
+now_played = "Играло: {title}"
+queue_page = "Страница {page} из {pages}"
+queue_removed = "🗑 Убрано из очереди: {title}"
 help = """
 🎵 Команды  (префикс: {prefix})
 
@@ -210,5 +213,6 @@ help = """
 {prefix} status (st) — состояние бота
 {prefix} diag (d) — диагностика
 {prefix} config (cfg) — действующие настройки
-{prefix} defaults (df) — значения по умолчанию"""
+{prefix} defaults (df) — значения по умолчанию
+Реакции под моими сообщениями работают как кнопки."""
 e2ee_unavailable = "⚠️ Шифрование звука в звонке недоступно, играю без шифрования."

@@ -46,8 +46,19 @@ export class FakeMatrix implements MatrixPort {
     this.sent.push({ roomId, type, content });
     return `$${this.sent.length}`;
   }
-  async react(): Promise<string> { return "$r"; }
-  async redact(): Promise<void> {}
+  reactions: { roomId: string; eventId: string; emoji: string; id: string }[] = [];
+  redacted: string[] = [];
+  uploads: { roomId: string; data: Buffer; mimetype: string }[] = [];
+  async react(roomId: string, eventId: string, emoji: string): Promise<string> {
+    const id = `$r${this.reactions.length + 1}`;
+    this.reactions.push({ roomId, eventId, emoji, id });
+    return id;
+  }
+  async redact(_roomId: string, eventId: string): Promise<void> { this.redacted.push(eventId); }
+  async uploadImage(roomId: string, data: Buffer, mimetype: string): Promise<{ url: string }> {
+    this.uploads.push({ roomId, data, mimetype });
+    return { url: `mxc://example.invalid/${this.uploads.length}` };
+  }
   async setTyping(): Promise<void> {}
   async decrypt(_roomId: string, ev: RawEvent): Promise<RawEvent> {
     const p = this.plain.get(ev.event_id);

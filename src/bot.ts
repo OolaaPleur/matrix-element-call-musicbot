@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CancelledError, Mutex, Task, settledWithin, sleep, withTimeout } from "./aio.ts";
+import { CancelledError, Mutex, Task, settledWithin, sleep, withTimeout, WorkQueue } from "./aio.ts";
 import { AudioQueue, which, type Downloaded } from "./audio_queue.ts";
 import { CallWorkerHost, type CallHandle } from "./call_worker.ts";
 import { DATA_DIR, ROOT, defaultsText, fromRoot, type Config } from "./config.ts";
@@ -11,12 +11,13 @@ import { errText, makeLogger } from "./log.ts";
 import { GuardProxy } from "./netguard.ts";
 import type { MatrixPort, RawEvent, RoomEventMeta } from "./matrix.ts";
 import { codePointCompare, isDict, jsonAscii, pyFixed, pyRound, setOwn } from "./pycompat.ts";
-import { loadState, saveState, type SavedRoom } from "./playback_state.ts";
+import { loadNowPlaying, loadState, saveState, type SavedRoom } from "./playback_state.ts";
 import { RoomPlayer, now, type AudioSettings } from "./room_player.ts";
 import { SavedQueueStore, type SavedTrack } from "./saved_queues.ts";
 import { SpotifyError, isSpotifyLink, resolveSpotify } from "./spotify.ts";
 import { displayTitle, type Track } from "./track_meta.ts";
 import { YtDlp } from "./ytdlp.ts";
+import { DIGITS, NEXT, PAUSE, PREVIOUS, Panels, REMOVE, SKIP, plainEmoji, type Post } from "./panels.ts";
 
 const log = makeLogger("bot");
 
@@ -24,6 +25,7 @@ const log = makeLogger("bot");
 const PER_DEVICE_CALL_STATE_KEY_RE = /^_(@[^:]+:[^_]+)_/;
 export const CALL_MEMBER_TYPE = "org.matrix.msc3401.call.member";
 const SEARCH_RESULTS = 5;
+const QUEUE_PAGE = 10;
 const SEARCH_RESULTS_TTL = 300;
 const EMIT_YIELD_MAX_MS = 15_000; // scrobbler events wait at most this long for chat replies
 const EMIT_SEND_TIMEOUT_MS = 120_000;
@@ -52,6 +54,9 @@ const ALIASES = new Map(Object.entries({
 }));
 
 interface OutboundMessage {
+  /** instead of a text message with `text` */
+  content?: Record<string, unknown>;
+  sent?: ((eventId: string) => void) | undefined;
   roomId: string;
   text: string;
   htmlBody: string | null;
@@ -63,58 +68,6 @@ interface Emit {
   type: string;
   content: Record<string, unknown>;
   details: string;
-}
-
-/** A queue that knows when everything put into it has been dealt with (asyncio's task_done/join). */
-class WorkQueue<T> {
-  private readonly items: T[] = [];
-  private unfinished = 0;
-  private wake: (() => void) | null = null;
-  private drained: Array<() => void> = [];
-  private readonly rank: (item: T) => number;
-
-  constructor(rank: (item: T) => number = () => 0) {
-    this.rank = rank;
-  }
-
-  get size(): number {
-    return this.items.length;
-  }
-
-  put(item: T): void {
-    // lowest rank first, in the order put within a rank
-    let i = this.items.length;
-    while (i > 0 && this.rank(this.items[i - 1] as T) > this.rank(item)) i--;
-    this.items.splice(i, 0, item);
-    this.unfinished++;
-    this.wake?.();
-  }
-
-  /** One consumer only. */
-  async get(signal: AbortSignal): Promise<T> {
-    while (!this.items.length) {
-      await new Promise<void>((resolve, reject) => {
-        if (signal.aborted) return reject(new CancelledError());
-        const onAbort = (): void => reject(new CancelledError());
-        this.wake = () => {
-          signal.removeEventListener("abort", onAbort);
-          this.wake = null;
-          resolve();
-        };
-        signal.addEventListener("abort", onAbort, { once: true });
-      });
-    }
-    if (signal.aborted) throw new CancelledError();
-    return this.items.shift() as T;
-  }
-
-  done(): void {
-    if (--this.unfinished === 0) for (const r of this.drained.splice(0)) r();
-  }
-
-  join(): Promise<void> {
-    return this.unfinished === 0 ? Promise.resolve() : new Promise((r) => this.drained.push(r));
-  }
 }
 
 const formatDuration = (seconds: number | null | undefined): string => {
@@ -203,6 +156,9 @@ export class IntegratedBot {
   readonly savedQueues: SavedQueueStore;
   readonly translations: Translations;
   readonly workerHost: CallWorkerHost;
+  /** messages with covers and buttons */
+  readonly panels: Panels;
+  private savedRooms = new Map<string, SavedRoom>();
   /** ffmpeg's way out for radio: public addresses only */
   readonly guard = new GuardProxy();
   readonly workerE2ee: boolean;
@@ -253,6 +209,7 @@ export class IntegratedBot {
     this.prefix = config.COMMAND_PREFIX;
     this.dataDir = o.dataDir ?? DATA_DIR;
     this.decryptRetrySeconds = o.decryptRetrySeconds ?? DECRYPT_RETRY_SECONDS;
+    this.panels = new Panels(this);
     this.ytdlp = new YtDlp(this.dataDir, { autoUpdate: config.YTDLP_AUTO_UPDATE, proxy: config.PROXY });
     this.library = new AudioQueue(config.AUDIO_DIR, {
       autoAdvanceBuffer: config.AUTO_ADVANCE_BUFFER,
@@ -340,6 +297,68 @@ export class IntegratedBot {
     else if (ev.type === "m.room.encrypted") {
       if (!meta.history) this.onUndecryptable(roomId, ev);
     } else if (ev.type === "m.room.message" && !meta.history) this.onMessage(roomId, ev);
+    else if ((ev.type === "m.reaction" || ev.type === "m.room.redaction") && !meta.history) this.onButton(roomId, ev);
+  }
+
+  /** A reaction, or one taken back: perhaps a button press. */
+  private onButton(roomId: string, ev: RawEvent): void {
+    const sender = String(ev.sender ?? "");
+    if (sender === this.userId || !this.firstSyncDone || (ev.origin_server_ts ?? 0) < this.startedAtMs) return;
+    const content = isDict(ev.content) ? ev.content : {};
+    if (ev.type === "m.reaction") {
+      const relation = content["m.relates_to"];
+      if (isDict(relation)) this.panels.onReaction(roomId, ev.event_id, sender, relation);
+    } else {
+      // room version 11 moved `redacts` into the content
+      this.panels.onRedaction(roomId, sender, String(ev["redacts"] ?? content["redacts"] ?? ""));
+    }
+  }
+
+  /** What a button under one of the bot's messages does; `key` without variation selector. */
+  async pressButton(post: Post, key: string): Promise<void> {
+    const is = (emoji: string): boolean => plainEmoji(emoji) === key;
+    const run = (command: string): Promise<void> => this.runCommand(post.roomId, `${this.prefix} ${command}`);
+    switch (post.kind) {
+      case "now": {
+        const player = this.players.get(post.roomId);
+        // Only for the track the message is about, in its own call.
+        if (!player || player.tracks.current !== post.track || this.callRoomFor(post.roomId) !== post.roomId) return;
+        if (is(PAUSE)) return run(player.pausedAt !== null ? "resume" : "pause");
+        return run(is(SKIP) ? "skip" : "loop");
+      }
+      case "search": {
+        const url = post.urls?.[DIGITS.findIndex(is)];
+        if (url) await run(`play ${url}`);
+        return;
+      }
+      case "queue":
+        return this.turnQueuePage(post, is(NEXT) ? 1 : -1);
+      case "added":
+        return this.removeAdded(post);
+    }
+  }
+
+  private async turnQueuePage(post: Post, step: number): Promise<void> {
+    const page = this.queueText(post.roomId, (post.page ?? 0) + step);
+    post.page = page.page;
+    this.panels.edit(post.roomId, post.eventId!, page.text);
+  }
+
+  /** ❌ under "added to queue": exactly that track, if it still waits. */
+  private async removeAdded(post: Post): Promise<void> {
+    const player = this.player(post.roomId);
+    const removed = await player.playbackLock.run(() => {
+      const index = player.tracks.queue.indexOf(post.track!);
+      if (index < 0) return false;
+      player.tracks.queue.splice(index, 1);
+      this.library.maybeDeleteTrackFile(post.track!, "after_playback");
+      return true;
+    });
+    // Pressed twice at once: the second finds it retired.
+    if (post.retired) return;
+    this.panels.remove(post);
+    if (removed) this.panels.edit(post.roomId, post.eventId!, this.t(post.roomId, "queue_removed", { title: displayTitle(post.track!) }));
+    this.stateChanged();
   }
 
   private onCallMember(roomId: string, ev: RawEvent, seeding = false): void {
@@ -411,22 +430,24 @@ export class IntegratedBot {
 
   /** Writes when something changed, and every 15 s while a call is on (the position). */
   writeState(): void {
-    if (this.stateClosed || this.config.RESUME_WHEN_BACK_MINUTES <= 0) return;
+    if (this.stateClosed) return;
     const rooms = new Map<string, SavedRoom>();
     let inCall = false;
-    for (const [roomId, player] of this.players) {
+    for (const [roomId, player] of this.config.RESUME_WHEN_BACK_MINUTES > 0 ? this.players : []) {
       const state = player.savedState();
       if (!state) continue;
       inCall ||= player.wantsCall;
       rooms.set(roomId, { ...state, controlRooms: [...this.controlRooms].filter(([, t]) => t === roomId).map(([r]) => r) });
     }
     // Position and time alone are no change (they move all the time).
-    const key = JSON.stringify([...rooms].map(([id, s]) => [id, { ...s, position: 0, at: 0 }]));
+    const messages = this.panels.persisted();
+    const key = JSON.stringify([[...rooms].map(([id, s]) => [id, { ...s, position: 0, at: 0 }]), messages]);
     if (key === this.stateKey && !(inCall && now() - this.stateWrittenAt >= STATE_SAVE_MS / 1000)) return;
-    if (!rooms.size && !this.stateKey) return; // nothing to save, nothing saved
+    if (!rooms.size && !messages.length && !this.stateKey) return; // nothing to save, nothing saved
     this.stateKey = key;
     this.stateWrittenAt = now();
-    saveState(this.stateFile, rooms);
+    this.savedRooms = rooms;
+    saveState(this.stateFile, rooms, messages);
   }
 
   /** At start: take over the saved rooms. `rejoinSaved` follows once the call members are known. */
@@ -496,6 +517,7 @@ export class IntegratedBot {
         try {
           const plain = await this.matrix.decrypt(roomId, ev);
           if (plain.type === "m.room.message") this.onMessage(roomId, plain);
+          else if (plain.type === "m.reaction") this.onButton(roomId, plain);
         } catch (e) {
           log.debug(`E2EE retry: failed to decrypt ${ev.event_id}: ${errText(e)}`);
         }
@@ -565,16 +587,27 @@ export class IntegratedBot {
     this.messages.put({ roomId, text, htmlBody, rank: PRIORITY[resolved] });
   }
 
+  /** A message with its own content; `sent` gets the event id once it is out. */
+  sendContent(roomId: string, content: Record<string, unknown>, sent?: (eventId: string) => void): void {
+    this.messages.put({ roomId, text: "", htmlBody: null, content, sent, rank: PRIORITY.normal });
+  }
+
+  /** Resolves when nothing waits to be sent. */
+  messagesSent(): Promise<void> {
+    return this.messages.join();
+  }
+
   private async dispatchLoop(signal: AbortSignal): Promise<void> {
     for (;;) {
       const msg = await this.messages.get(signal);
       try {
-        const content: Record<string, unknown> = { msgtype: "m.text", body: msg.text };
+        const content: Record<string, unknown> = msg.content ?? { msgtype: "m.text", body: msg.text };
         if (this.config.RICH_FORMATTING && msg.htmlBody) {
           content["format"] = "org.matrix.custom.html";
           content["formatted_body"] = msg.htmlBody;
         }
-        await this.matrix.send(msg.roomId, "m.room.message", content, signal);
+        const eventId = await this.matrix.send(msg.roomId, "m.room.message", content, signal);
+        msg.sent?.(eventId);
       } catch (e) {
         log.error(`Error sending message: ${errText(e)}`);
       } finally {
@@ -624,6 +657,7 @@ export class IntegratedBot {
 
   /** The background tasks; `start` calls it, tests without a homeserver call it directly. */
   startLoops(): void {
+    this.panels.start();
     this.firstSyncDone = true;
     this.dispatcher ??= new Task((s) => this.dispatchLoop(s), "message dispatcher");
     this.emitter ??= new Task((s) => this.emitLoop(s), "scrobbler events");
@@ -695,6 +729,8 @@ export class IntegratedBot {
       `Stream retry to file on fail: ${onoff(c.STREAM_RETRY_TO_FILE_ON_FAIL)}`,
       `SoundCloud fallback: ${onoff(c.SOUNDCLOUD_FALLBACK)}`,
       `yt-dlp auto-update: ${onoff(c.YTDLP_AUTO_UPDATE)}`,
+      `Cover: ${c.COVER}`,
+      `Reaction buttons: ${onoff(c.REACTION_BUTTONS)}`,
       `Skip cooldown: ${s(c.SKIP_COOLDOWN_SECONDS)}`,
       `Worker restarts: ${c.WORKER_MAX_RESTART_ATTEMPTS}`,
       `Worker heartbeat: ${s(c.WORKER_HEARTBEAT_INTERVAL)}`,
@@ -931,7 +967,9 @@ export class IntegratedBot {
           lines.push(`${i + 1}. ${r.title}${duration}${channel}`);
         });
         lines.push("", t("search_pick_hint", { prefix, minutes: Math.floor(SEARCH_RESULTS_TTL / 60) }));
-        this.sendMessage(room, lines.join("\n"));
+        this.panels.send(room, lines.join("\n"), {
+          kind: "search", urls: results.map((r) => r.url), buttons: DIGITS.slice(0, results.length),
+        }, SEARCH_RESULTS_TTL);
         return;
       }
       case "remove": {
@@ -1238,13 +1276,21 @@ export class IntegratedBot {
   }
 
   private showQueue(room: string): void {
+    const { text, page, pages } = this.queueText(room, 0);
+    this.panels.send(room, text, { kind: "queue", page, buttons: pages > 1 ? [PREVIOUS, NEXT] : [] });
+  }
+
+  /** The queue as it is now; with buttons on, `QUEUE_PAGE` tracks a page. */
+  private queueText(room: string, wanted: number): { text: string; page: number; pages: number } {
     const t = (key: string, values: Record<string, unknown> = {}): string => this.t(room, key, values);
     const player = this.player(room);
     const { current, queue } = player.tracks;
     if (!queue.length && !current && !player.backgroundLoadAlive()) {
-      this.sendMessage(room, t("queue_empty"));
-      return;
+      return { text: t("queue_empty"), page: 0, pages: 1 };
     }
+    const size = this.config.REACTION_BUTTONS ? QUEUE_PAGE : Math.max(1, queue.length);
+    const pages = Math.max(1, Math.ceil(queue.length / size));
+    const page = Math.min(Math.max(0, wanted), pages - 1);
     const lines = [t("queue_header"), ""];
     let known = true, eta = 0;
     if (current) {
@@ -1256,7 +1302,7 @@ export class IntegratedBot {
     }
     queue.forEach((item, i) => {
       const label = t("eta_in", { eta: formatDuration(known ? eta : null) });
-      lines.push(`${formatTrackLine(`${i + 1}. `, item)} (${label})`);
+      if (i >= page * size && i < (page + 1) * size) lines.push(`${formatTrackLine(`${i + 1}. `, item)} (${label})`);
       if (known && item.duration !== null && item.duration !== undefined) eta += item.duration;
       else known = false;
     });
@@ -1267,6 +1313,7 @@ export class IntegratedBot {
       else total = Math.max(0, total - current.duration + remaining);
     }
     lines.push("", t("queue_total", { total: formatDuration(total) }));
+    if (pages > 1) lines.push(t("queue_page", { page: page + 1, pages }));
 
     // Also what waits for the bot to come back.
     const pending = player.parked?.pending?.sources ?? (player.backgroundLoadAlive() ? player.pendingSources : null);
@@ -1278,7 +1325,7 @@ export class IntegratedBot {
       }
       if (pending.length > QUEUE_PENDING_SHOWN) lines.push(t("queue_pending_more", { count: pending.length - QUEUE_PENDING_SHOWN }));
     }
-    this.sendMessage(room, lines.join("\n"));
+    return { text: lines.join("\n"), page, pages };
   }
 
   /** `single`: the URL of one track (no playlist check). */
@@ -1403,9 +1450,9 @@ export class IntegratedBot {
       ];
       const next = player.nextTrackTitle();
       if (next) lines.push(t("up_next", { title: next }));
-      return lines.join("\n");
+      return { text: lines.join("\n"), track: added };
     });
-    if (queued !== null) this.sendMessage(room, queued);
+    if (queued !== null) this.panels.send(room, queued.text, { kind: "added", track: queued.track, buttons: [REMOVE] });
     else await player.playbackLock.run(() => player.advanceQueue({ forceNext: true }));
   }
 
@@ -1573,6 +1620,11 @@ export class IntegratedBot {
       }
     }
     await beforeSync();
+    // "Now playing" messages a crash left behind: read before anything writes the state.
+    const leftovers = loadNowPlaying(this.stateFile);
+    // The file holds something: it has to be rewritten once they are dealt with.
+    if (leftovers.length) this.stateKey = "restored";
+    this.panels.retireLeftovers(leftovers);
     this.restoreState();
     await this.matrix.start();
     this.startLoops();
@@ -1593,6 +1645,9 @@ export class IntegratedBot {
     this.ytdlp.stop();
     this.watchdog?.cancel();
     for (const player of this.players.values()) player.shutdown();
+    await this.panels.shutdown();
+    // What didn't get marked as played is done at the next start.
+    if (this.stateKey) saveState(this.stateFile, this.savedRooms, this.panels.persisted());
     if (this.emitter) {
       // Send what's still queued (e.g. the track_finished just above).
       if (!(await settledWithin(this.emits.join(), EMIT_DRAIN_MS))) log.warn(`Shutdown: ${this.emits.size} scrobbler event(s) not sent`);

@@ -163,6 +163,9 @@ radio_not_stream = "❌ That link isn't an audio stream"
 seek_radio = "❌ Can't seek in a radio stream"
 usage_soundcloud = "❌ Usage: {prefix} soundcloud <query>"
 soundcloud_fallback = "ℹ️ YouTube failed, using SoundCloud: {title}"
+now_played = "Played: {title}"
+queue_page = "Page {page} of {pages}"
+queue_removed = "🗑 Removed from the queue: {title}"
 help = """
 🎵 Commands  (prefix: {prefix})
 
@@ -204,7 +207,8 @@ Audio & Info
 {prefix} status (st) - show bot status
 {prefix} diag (d) - show diagnostics
 {prefix} config (cfg) - show active config
-{prefix} defaults (df) - show default config values"""
+{prefix} defaults (df) - show default config values
+Reactions under my messages work as buttons."""
 nothing_playing = "ℹ️ Nothing is playing"
 paused = "⏸️ Paused. `{prefix} pause` or `{prefix} resume` to continue"
 not_paused = "ℹ️ Not paused"

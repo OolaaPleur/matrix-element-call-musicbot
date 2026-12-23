@@ -311,6 +311,11 @@ export interface MatrixPort {
    * either way, and Element shows a removed encrypted reaction as a stray "Message deleted" line.
    */
   react(roomId: string, eventId: string, emoji: string): Promise<string>;
+  /**
+   * Upload a picture for a message in this room, encrypted if the room is. Returns what goes into the
+   * event's content: `url`, or `file` in an encrypted room.
+   */
+  uploadImage(roomId: string, data: Buffer, mimetype: string): Promise<{ url: string } | { file: Record<string, unknown> }>;
   redact(roomId: string, eventId: string): Promise<void>;
   setTyping(roomId: string, on: boolean, timeoutMs: number): Promise<void>;
   /** Decrypt an m.room.encrypted event of the room (rejects while the key is missing). */
@@ -444,6 +449,13 @@ class SdkSession implements MatrixPort {
 
   react(roomId: string, eventId: string, emoji: string): Promise<string> {
     return this.client.sendRawEvent(roomId, "m.reaction", { "m.relates_to": { rel_type: "m.annotation", event_id: eventId, key: emoji } });
+  }
+
+  async uploadImage(roomId: string, data: Buffer, mimetype: string): Promise<{ url: string } | { file: Record<string, unknown> }> {
+    if (!(await this.isEncrypted(roomId))) return { url: await this.client.uploadContent(data, mimetype, "cover.jpg") };
+    const encrypted = await this.client.crypto.encryptMedia(data);
+    const url = await this.client.uploadContent(encrypted.buffer, "application/octet-stream");
+    return { file: { ...encrypted.file, url } };
   }
 
   async redact(roomId: string, eventId: string): Promise<void> {

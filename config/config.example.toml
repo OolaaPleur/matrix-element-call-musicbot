@@ -104,3 +104,10 @@ backups = 5
 show_progress_messages = false
 rich_formatting = false
 quiet_mode = true
+# Picture in the "now playing" message: large (up to 640 wide), small (240x240) or
+# none. When the track is over the message turns into "Played: ...". (env COVER)
+cover = "large"
+# Reactions under the bot's messages work as buttons: pause, skip and loop under
+# "now playing", search results, queue pages, removing what you just added.
+# Anybody in the room may press them. (env REACTION_BUTTONS)
+reaction_buttons = true

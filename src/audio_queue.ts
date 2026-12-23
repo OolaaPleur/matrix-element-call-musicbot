@@ -46,6 +46,7 @@ export interface Resolved {
   track: string;
   album: string;
   channel: string;
+  thumbnail?: string;
   /** endless: `direct` = a media link that never ends, `extractor` = a live broadcast yt-dlp knows */
   live?: "direct" | "extractor" | null;
 }
@@ -423,6 +424,7 @@ export class AudioQueue {
       track: str(entry["track"]),
       album: str(entry["album"]),
       channel: str(entry["channel"] || entry["uploader"]),
+      ...(str(entry["thumbnail"]) ? { thumbnail: str(entry["thumbnail"]) } : {}),
     };
     if (entry["is_live"] === true) out.live = "extractor";
     // Without a duration a direct link may be a file or a stream: resolveMediaInfo looks.
@@ -653,6 +655,7 @@ export class AudioQueue {
     return {
       file, duration, title: r.title, source_url: r.source_url, uploader: r.uploader ?? null,
       non_cacheable: nonCacheable, artist: r.artist, track: r.track, album: r.album, channel: r.channel,
+      ...(r.thumbnail ? { thumbnail: r.thumbnail } : {}),
     };
   }
 
@@ -870,6 +873,7 @@ export class TrackQueue {
 
   addToQueue(t: Downloaded): void {
     const entry: Track = {
+      ...(t.thumbnail ? { thumbnail: t.thumbnail } : {}),
       ...(t.radio ? { radio: t.radio, stream_url: t.stream_url ?? null } : { file: t.file }),
       title: t.title || basename(t.file),
       duration: t.duration,

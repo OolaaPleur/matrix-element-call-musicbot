@@ -271,24 +271,25 @@ export async function tunnel(proxy: string, host: string, port: number, signal: 
   }
 }
 
-async function readBody(body: AsyncIterable<Uint8Array>): Promise<Buffer> {
+async function readBody(body: AsyncIterable<Uint8Array>, max: number): Promise<Buffer> {
   const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of body) {
     size += chunk.length;
-    if (size > MAX_DOWNLOAD) throw new Error("the download is too large");
+    if (size > max) throw new Error("the download is too large");
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
 }
 
-async function download(url: string, proxy: string, signal: AbortSignal): Promise<Buffer> {
+/** GET through `proxy` ("" = directly), refusing more than `max` bytes. */
+export async function download(url: string, proxy: string, signal: AbortSignal, max = MAX_DOWNLOAD): Promise<Buffer> {
   const limit = AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]);
   const headers = { "User-Agent": "matrix-element-call-musicbot" };
   if (!proxy) {
     const res = await fetch(url, { headers, signal: limit });
     if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} for ${url}`);
-    return readBody(res.body);
+    return readBody(res.body, max);
   }
   let current = new URL(url);
   for (let hop = 0; hop < 6; hop++) {
@@ -310,7 +311,7 @@ async function download(url: string, proxy: string, signal: AbortSignal): Promis
         continue;
       }
       if (res.statusCode !== 200) throw new Error(`HTTP ${res.statusCode} for ${current.href}`);
-      const body = await readBody(res);
+      const body = await readBody(res, max);
       if (!res.complete) throw new Error("the response was cut off");
       return body;
     } finally {

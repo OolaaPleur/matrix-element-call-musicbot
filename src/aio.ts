@@ -190,3 +190,55 @@ export async function withTimeout<T>(ms: number, fn: (signal: AbortSignal) => Pr
     clearTimeout(t);
   }
 }
+
+/** A queue that knows when everything put into it has been dealt with (asyncio's task_done/join). */
+export class WorkQueue<T> {
+  private readonly items: T[] = [];
+  private unfinished = 0;
+  private wake: (() => void) | null = null;
+  private drained: Array<() => void> = [];
+  private readonly rank: (item: T) => number;
+
+  constructor(rank: (item: T) => number = () => 0) {
+    this.rank = rank;
+  }
+
+  get size(): number {
+    return this.items.length;
+  }
+
+  put(item: T): void {
+    // lowest rank first, in the order put within a rank
+    let i = this.items.length;
+    while (i > 0 && this.rank(this.items[i - 1] as T) > this.rank(item)) i--;
+    this.items.splice(i, 0, item);
+    this.unfinished++;
+    this.wake?.();
+  }
+
+  /** One consumer only. */
+  async get(signal: AbortSignal): Promise<T> {
+    while (!this.items.length) {
+      await new Promise<void>((resolve, reject) => {
+        if (signal.aborted) return reject(new CancelledError());
+        const onAbort = (): void => reject(new CancelledError());
+        this.wake = () => {
+          signal.removeEventListener("abort", onAbort);
+          this.wake = null;
+          resolve();
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+    if (signal.aborted) throw new CancelledError();
+    return this.items.shift() as T;
+  }
+
+  done(): void {
+    if (--this.unfinished === 0) for (const r of this.drained.splice(0)) r();
+  }
+
+  join(): Promise<void> {
+    return this.unfinished === 0 ? Promise.resolve() : new Promise((r) => this.drained.push(r));
+  }
+}

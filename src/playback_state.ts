@@ -34,6 +34,30 @@ export interface SavedRoom {
   controlRooms: string[];
 }
 
+/** A "now playing" message still to be marked as played. */
+export interface NowPlaying {
+  roomId: string;
+  eventId: string;
+  title: string;
+  /** the bot's button reactions under it */
+  reactions: string[];
+}
+
+const isMessage = (v: unknown): v is NowPlaying =>
+  isDict(v) && typeof v["roomId"] === "string" && typeof v["eventId"] === "string" && typeof v["title"] === "string" &&
+  Array.isArray(v["reactions"]) && v["reactions"].every((r) => typeof r === "string");
+
+/** The messages of the saved state; an unreadable file is `loadState`'s business. */
+export function loadNowPlaying(path: string): NowPlaying[] {
+  try {
+    const data: unknown = JSON.parse(readFileSync(path, "utf8"));
+    const list = isDict(data) ? data["nowPlaying"] : null;
+    return Array.isArray(list) ? list.filter(isMessage) : [];
+  } catch {
+    return [];
+  }
+}
+
 const isTrack = (v: unknown): v is Track => isDict(v) && typeof v["title"] === "string";
 
 function isRoom(v: unknown): v is SavedRoom {
@@ -71,9 +95,9 @@ export function loadState(path: string): Map<string, SavedRoom> {
   }
 }
 
-export function saveState(path: string, rooms: Map<string, SavedRoom>): void {
+export function saveState(path: string, rooms: Map<string, SavedRoom>, nowPlaying: NowPlaying[] = []): void {
   try {
-    writePrivateJson(path, { version: 1, rooms: Object.fromEntries(rooms) });
+    writePrivateJson(path, { version: 1, rooms: Object.fromEntries(rooms), ...(nowPlaying.length ? { nowPlaying } : {}) });
   } catch (e) {
     log.warn(`Could not write ${path}: ${errText(e)}`);
   }

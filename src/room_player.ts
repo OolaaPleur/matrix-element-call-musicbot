@@ -137,6 +137,15 @@ export class RoomPlayer {
       now() - this.lastUsed > tunables.idlePlayerSeconds;
   }
 
+  /** "Now playing": the message with the cover and buttons; `always` as in Panels.announce. */
+  private announce(track: Track, key: string, values: Record<string, unknown>, always = false): void {
+    this.bot.panels.announce(this.roomId, track, this.t(key, values), always);
+  }
+
+  private retireNowPlaying(): void {
+    this.bot.panels.retireNowPlaying(this.roomId);
+  }
+
   // ── audio settings ────────────────────────────────────────────────────────
   // Per room: normalize/fadein/volume change only this room's call. Kept on the bot, so they
   // outlive an idle player; the config gives the starting values. Not saved across restarts.
@@ -220,6 +229,7 @@ export class RoomPlayer {
       const position = this.position();
       const personPaused = this.pausedAt !== null && !this.autoPaused;
       this.emitTrackFinished("stopped");
+      this.retireNowPlaying();
       this.currentTrackStartedAt = null;
       this.pausedAt = null;
       this.pausedWall = null;
@@ -246,6 +256,7 @@ export class RoomPlayer {
       this.cancelAutoAdvance();
       this.cancelPlaybackWait();
       this.emitTrackFinished("stopped");
+      this.retireNowPlaying();
       const cleanup = this.tracks.tracks();
       this.tracks.clearQueue();
       this.tracks.current = null;
@@ -511,6 +522,7 @@ export class RoomPlayer {
       album: result.album,
       channel: result.channel,
       uploader: result.uploader,
+      ...(result.thumbnail ? { thumbnail: result.thumbnail } : {}),
     };
 
     const previousCurrent = this.tracks.current;
@@ -536,7 +548,7 @@ export class RoomPlayer {
       return false;
     }
 
-    this.say("now_playing", { title: displayTitle(track) || title });
+    this.announce(track, "now_playing", { title: displayTitle(track) || title });
     this.startPlayTracking(track);
 
     if (this.config.STREAM_PREFETCH_CURRENT && sourceUrl) {
@@ -594,10 +606,12 @@ export class RoomPlayer {
       if (from.paused) this.pausedWall = wall();
       this.watchPlayback(generation, sourceRef);
       this.armRemaining(generation, sourceRef);
-      if (announce) this.say("synced_current_track_call", { title: current.title });
+      // Without a "now playing" message (after a restart or rejoin) this one is it.
+      if (announce) this.announce(current, "synced_current_track_call", { title: current.title }, true);
       return true;
     } catch (e) {
       this.currentTrackStartedAt = null;
+      this.retireNowPlaying();
       log.error(`Failed to sync current track after join/recovery: ${errText(e)}`);
       if (announce) this.say("joined_call_but_could", { exc: e instanceof Error ? e.message : String(e) });
       return false;
@@ -651,6 +665,7 @@ export class RoomPlayer {
   private async finishFailedPlayback(): Promise<void> {
     this.currentTrackStartedAt = null;
     this.emitTrackFinished("error");
+    this.retireNowPlaying();
     if (this.tracks.queue.length) {
       await this.advanceQueue({ forceNext: true, preStop: false, drop: true });
       return;
@@ -700,8 +715,11 @@ export class RoomPlayer {
     }, signal);
     if (stale) return true;
 
-    if (ok) this.say("now_playing", { title: displayTitle(track) });
-    else this.say("stream_failed_file_fallback");
+    if (ok) this.announce(track, "now_playing", { title: displayTitle(track) });
+    else {
+      this.retireNowPlaying();
+      this.say("stream_failed_file_fallback");
+    }
     return ok;
   }
 
@@ -921,6 +939,7 @@ export class RoomPlayer {
         this.scheduleResync();
         return;
       case "worker_restart_failed":
+        this.retireNowPlaying();
         if (!this.restartFailedNotified) {
           this.restartFailedNotified = true;
           this.say("call_worker_could_not", { prefix: this.bot.prefix }, { priority: "critical" });
@@ -1006,6 +1025,7 @@ export class RoomPlayer {
     if (previous && previous !== next) this.library.maybeDeleteTrackFile(previous, "after_playback");
 
     if (!next) {
+      this.retireNowPlaying();
       this.currentTrackStartedAt = null;
       // The background loader is still fetching the next track; it starts playback itself
       this.say(this.backgroundLoadAlive() ? "loading_next_track" : "queue_empty");
@@ -1017,6 +1037,7 @@ export class RoomPlayer {
     if (!this.inCall) {
       log.info("Playback paused: not joined in room call");
       this.currentTrackStartedAt = null;
+      this.retireNowPlaying();
       this.say("playback_paused_because_bot", { prefix: this.bot.prefix });
       return;
     }
@@ -1025,7 +1046,8 @@ export class RoomPlayer {
     try {
       [generation, source] = await this.playTrackInWorker(next, o.preStop ?? true);
       this.bot.pushPlayHistory(this.roomId, next);
-      this.say("now_playing_loop", { title: displayTitle(next), loop_indicator: loopIndicator });
+      // A loop round keeps its message.
+      this.announce(next, "now_playing_loop", { title: displayTitle(next), loop_indicator: loopIndicator });
       this.startPlayTracking(next);
       this.watchPlayback(generation, source);
     } catch (e) {
@@ -1033,11 +1055,12 @@ export class RoomPlayer {
       if (this.config.STREAM_RETRY_TO_FILE_ON_FAIL && !next.radio && !next.file && next.stream_url) {
         this.say("stream_failed_retrying_from", {}, { priority: "critical" });
         if (await this.retryStreamTrackAsFile(next)) {
-          this.say("now_playing", { title: displayTitle(next) });
+          this.announce(next, "now_playing", { title: displayTitle(next) });
           return;
         }
       }
       this.currentTrackStartedAt = null;
+      this.retireNowPlaying();
       this.say("failed_play_call", { exc: e instanceof Error ? e.message : String(e) });
       return;
     }

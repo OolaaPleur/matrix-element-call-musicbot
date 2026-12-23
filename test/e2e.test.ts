@@ -163,10 +163,12 @@ describe("musicbot end to end", () => {
     const n = replies().length;
     proc = await startBot(env());
     await waitFor("seeded", () => proc!.lines.some((l) => l.includes("seed call_participants") && l.includes(alice.userId)), 10000);
+    // 2.1: alice is still in the call, so the bot comes back to it and goes on; nothing else is said
+    await waitFor("back in the call", () => replies().slice(n).some((x) => x.includes("Synced current track")), 20000);
     await sleep(3000);
-    assert.equal(replies().length, n, replies().slice(n).join(" | "));
+    assert.deepEqual(replies().slice(n).filter((x) => !/Joined Element Call|Synced current track/.test(x)), [], replies().slice(n).join(" | "));
     await cmd("!m status", /./);
-    assert.ok(proc.lines.some((l) => l.includes("Ignoring a message sent before startup")) || replies().length === n + 1);
+    assert.ok(!replies().slice(n).some((x) => x.includes("Default config")), "the command sent while down was not run");
   });
 
   it("the log files hold no token", async () => {

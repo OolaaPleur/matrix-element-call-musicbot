@@ -13,6 +13,8 @@ export interface Track {
   file?: string | null;
   stream_url?: string | null;
   non_cacheable?: boolean;
+  /** picture URL for the cover */
+  thumbnail?: string;
   /** what the worker is playing for this track right now (file path or stream URL) */
   active_source?: string;
   stream_file_retry_done?: boolean;

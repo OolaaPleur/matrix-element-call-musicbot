@@ -63,9 +63,9 @@ const VALUES = [
 
 // What 2.1 changed on purpose: the help lines for the new commands. Undone here, so everything else in
 // those texts is still compared.
-const NEW_HELP_LINES = / \((seek|sk|clear|cl|soundcloud|sc)\) | radio </;
+const NEW_HELP_LINES = / \((seek|sk|clear|cl|soundcloud|sc)\) | radio <|^(Reactions under my messages|Реакции под моими)/;
 // ... and the lines `config` and `defaults` got for the new settings.
-const NEW_SETTING_LINES = /^(worker\.resume_when_back_minutes|Resume when someone is back|audio\.soundcloud_fallback|SoundCloud fallback|audio\.ytdlp_auto_update|yt-dlp auto-update)/;
+const NEW_SETTING_LINES = /^(worker\.resume_when_back_minutes|Resume when someone is back|audio\.soundcloud_fallback|SoundCloud fallback|audio\.ytdlp_auto_update|yt-dlp auto-update|ui\.cover|ui\.reaction_buttons|Cover:|Reaction buttons:)/;
 const LOOP_HELP: [RegExp, string][] = [
   [/^(.*loop \(lp\)) \[queue\|off\] - repeat the track \(toggle\) or the whole queue$/m, "$1 - toggle loop mode"],
   [/^(.*loop \(lp\)) \[queue\|off\] — повтор трека \(вкл\/выкл\) или всей очереди$/m, "$1 — повтор текущего трека вкл/выкл"],
@@ -146,7 +146,7 @@ describe("parity with the Python bot", { skip: HAVE_PY ? false : "no Python envi
       ["member", A, "_@alice:x_DEV_m.call", "@alice:x", false],
       m(A, "join"), m(A, "leave"), m(A, "queue"), m(A, "stop"), m(A, "deletequeue другой"), m(A, "queues"),
     ];
-    const toml = `[audio]\nsoundcloud_fallback = false\nstream_first_idle = false\n[worker]\ne2ee = "false"\nskip_cooldown_seconds = 0.0\n[bot]\nscrobbler_events = true\nhistory_limit = 3\n[playlist]\nmax_tracks_per_request = 12\n[ui]\nquiet_mode = false\nshow_progress_messages = true\n`;
+    const toml = `[audio]\nsoundcloud_fallback = false\nstream_first_idle = false\n[worker]\ne2ee = "false"\nskip_cooldown_seconds = 0.0\n[bot]\nscrobbler_events = true\nhistory_limit = 3\n[playlist]\nmax_tracks_per_request = 12\n[ui]\nquiet_mode = false\nshow_progress_messages = true\ncover = "none"\nreaction_buttons = false\n`;
 
     // Python
     const pyRun = tmp("par-py"), tsRun = tmp("par-ts");

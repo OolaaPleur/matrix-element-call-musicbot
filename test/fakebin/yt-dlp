@@ -45,7 +45,8 @@ if (name.startsWith("live")) {
     process.exit(0);
 }
 const id = name.replace(/\s+/g, "-");
-const info = { id, webpage_url: `https://www.youtube.com/watch?v=${id}`, title: `Test Artist - Song ${id}`, duration: 30, channel: "Test Channel", url: "" };
+const info = { id, webpage_url: `https://www.youtube.com/watch?v=${id}`, title: `Test Artist - Song ${id}`, duration: 30, channel: "Test Channel", url: "",
+    ...(process.env.FAKE_THUMBNAIL ? { thumbnail: process.env.FAKE_THUMBNAIL } : {}) };
 if (out >= 0) {
     fs.copyFileSync(process.env.FAKE_AUDIO, args[out + 1].replace("%(ext)s", "opus"));
     if (args.includes("--dump-json")) console.log(JSON.stringify(info));

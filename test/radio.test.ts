@@ -301,6 +301,22 @@ describe("radio in the bot", () => {
   });
 });
 
+describe("the thumbnail", () => {
+  it("comes with a downloaded and a cached track (for the cover)", async () => {
+    process.env["FAKE_THUMBNAIL"] = "https://example.invalid/t.webp";
+    try {
+      const r = make();
+      for (const attempt of ["downloaded", "cached"]) {
+        await r.cmd(A, "play pictured");
+        assert.equal(r.player(A).tracks.current?.thumbnail, "https://example.invalid/t.webp", attempt);
+        await r.cmd(A, "stop");
+      }
+    } finally {
+      delete process.env["FAKE_THUMBNAIL"];
+    }
+  });
+});
+
 describe("SoundCloud", () => {
   it("takes the first of the hits that plays in full", async () => {
     const r = make();
