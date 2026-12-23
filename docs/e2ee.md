@@ -10,9 +10,15 @@ The bot does not subscribe to other participants' tracks (`autoSubscribe: false`
 
 ## Cross-signing keys
 
-`src/setup.ts` restores the keys with the account's recovery key, or leaves them to the bot on a fresh account (see [Cross-Signing](../README.md#cross-signing)).
+The bot signs its own device with the account's cross-signing keys, so its messages don't show "encrypted by a device not verified by its owner". `src/setup.ts` takes care of the keys:
 
-To restore them later (skipped in setup, lost `data/`), run this in the bot's directory and restart the bot:
+- **The account was set up in Element** (the usual case: Element asked you to set up recovery when you created the account): setup asks for that **recovery key** to restore the keys.
+- **A fresh account** with no keys yet: the bot creates them on first start.
+- **Keys but no recovery key:** the bot can replace them, see below.
+
+**After a reinstall** (or a lost `data/`), log the bot's old sessions out: in Element logged in as the bot, Settings → Sessions, sign out every session but the current ones (the bot's and the call worker's). Otherwise they can show as unverified sessions of the bot.
+
+To restore the keys later (skipped in setup, lost `data/`), run this in the bot's directory and restart the bot:
 
 ```bash
 node src/restore_keys.ts
@@ -20,6 +26,15 @@ docker compose run --rm -it musicbot node src/restore_keys.ts   # Docker
 ```
 
 **No recovery key?** The bot can replace the account's keys, but only when asked to: start it once with `CROSS_SIGNING_ALLOW_RESET=1` (Docker: add it under `environment:` in `docker-compose.yml`, remove it afterwards). On homeservers with OAuth login (matrix.org) the log then shows a link: open it, log in as the bot, approve the reset, and restart the bot. Everyone who verified the bot has to verify it again.
+
+### Verifying the bot (recommended)
+
+Verification adds the green shield: it confirms to you that this bot is really yours. It takes a minute, by comparing emoji:
+
+1. Log in to Element as the bot in a separate browser or a private window (e.g. [app.element.io](https://app.element.io)); skip this if the bot's account is still logged in from when you created it. If Element asks to verify that session, use the recovery key; **never choose "Reset"**, that would replace the keys the bot uses.
+2. In your own Element, open the bot's profile → **Verify**.
+3. Accept the request in the bot's session and check that both sides show the same emoji.
+4. Done. You can log the bot's Element session out afterwards; the bot itself is not affected.
 
 **Verifying without Element access to the bot's account:** `node src/show_cross_signing_fingerprint.ts` (Docker: `docker compose exec musicbot node src/show_cross_signing_fingerprint.ts`) prints the bot's master key to compare with the one Element shows (**Verify manually**, where your Element version offers it).
 

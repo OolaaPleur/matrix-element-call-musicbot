@@ -232,12 +232,12 @@ async function stepCrossSigning(creds: Credentials, change: boolean): Promise<bo
   } else if (result === "fresh") {
     done("The account has no keys yet: they are created now");
   } else if (result === "no_secret_storage") {
-    already("The account has keys but no recovery set up, so they can't be restored. The bot runs with an unsigned device until you replace them (README, Cross-Signing)");
+    already("The account has keys but no recovery set up, so they can't be restored. The bot runs with an unsigned device until you replace them (docs/e2ee.md)");
   } else if (hadKeys) {
     already("Skipped: the keys stay as they were");
   } else {
     keysSkipped = true;
-    already("Skipped: the bot can't sign its device without the keys; restore or replace them later (README, Cross-Signing)");
+    already("Skipped: the bot can't sign its device without the keys; restore or replace them later (docs/e2ee.md)");
   }
   return signThisDevice(creds, hadKeys || result === "restored" || result === "fresh");
 }
@@ -261,7 +261,7 @@ async function signThisDevice(creds: Credentials, expect: boolean): Promise<bool
     say("Without data/cross_signing_keys.json the bot can't sign its device. Either:");
     say("  - run this setup again and give the account's recovery key (Element > Settings > Encryption), or");
     say(`  - start the bot once with ${ALLOW_RESET_ENV}=1 to make new keys (this un-verifies the bot for everyone), or`);
-    say("  - verify the device by hand from an Element session of the bot account (README, Cross-Signing).");
+    say("  - verify the device by hand from an Element session of the bot account (docs/e2ee.md).");
   }
   return true; // the bot still runs, with an unsigned device
 }

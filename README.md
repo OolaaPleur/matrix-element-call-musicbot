@@ -23,7 +23,6 @@ Related projects:
 - [Commands](#commands)
 - [Configuration](#configuration)
 - [Companion Scrobbler Bot](#companion-scrobbler-bot)
-- [Cross-Signing](#cross-signing) · [Verifying the bot](#verifying-the-bot-recommended)
 - [Troubleshooting](#troubleshooting)
 - [Data and Backups](#data-and-backups)
 - More in `docs/`: [upgrading](docs/upgrading.md) · [encryption details](docs/e2ee.md) · [running without Docker](docs/install-raw.md) · [data and token rotation](docs/data.md)
@@ -50,7 +49,9 @@ Each room has its own queue, volume and history. The bot can be in several rooms
 
 You need a Matrix account for the bot, Git and Docker with Compose v2 (`docker compose version` must work; on Windows see [Prerequisites on Windows](#prerequisites-on-windows)). The bot runs from the prebuilt image `ghcr.io/oolaapleur/matrix-element-call-musicbot`; the clone only provides `docker-compose.yml` and the example config.
 
-`src/setup.ts` asks for the bot's user ID and password and for your own user ID (the bot joins rooms you invite it to; Enter to skip). It logs the bot in (the login is kept in the data volume, the config holds no secrets), restores the cross-signing keys with the account's recovery key ([Cross-Signing](#cross-signing)) and creates the call worker's device for encrypted call audio. Run it again if a step failed: done steps are skipped.
+`src/setup.ts` asks for the bot's user ID and password and for your own user ID (the bot joins rooms you invite it to; Enter to skip). It logs the bot in (the login is kept in the data volume, the config holds no secrets), restores the cross-signing keys with the account's recovery key ([details](docs/e2ee.md#cross-signing-keys)) and creates the call worker's device for encrypted call audio. Run it again if a step failed: done steps are skipped.
+
+Have the **recovery key** of the bot's account ready if you set that account up in Element: setup asks for it, so that the bot's messages don't show as sent from an unverified device. To give the bot a green shield as well, see [Verifying the bot](docs/e2ee.md#verifying-the-bot-recommended).
 
 ### Linux
 
@@ -366,25 +367,6 @@ To change some messages, edit `locales/custom/en.toml` or `locales/custom/ru.tom
 ## Companion Scrobbler Bot
 
 [matrix-element-call-scrobbler](https://github.com/OolaaPleur/matrix-element-call-scrobbler) scrobbles what this bot plays to Last.fm, for everyone in the call. Set `[bot] scrobbler_events = true` and put both bots in the same room. The bot then sends `dev.elementcall.musicbot.track_started` / `track_finished` room events; they are off by default because each track costs two extra sends against the homeserver's rate limit. The scrobbler uses `!fm`, so the prefixes don't collide.
-
-## Cross-Signing
-
-The bot signs its own device with the account's cross-signing keys, so its messages don't show "encrypted by a device not verified by its owner". `src/setup.ts` takes care of the keys:
-
-- **The account was set up in Element** (the usual case: Element asked you to set up recovery when you created the account): setup asks for that **recovery key** to restore the keys.
-- **A fresh account** with no keys yet: the bot creates them on first start.
-- **Keys but no recovery key:** the bot can replace them, see [docs/e2ee.md](docs/e2ee.md#cross-signing-keys).
-
-**After a reinstall** (or a lost `data/`), log the bot's old sessions out: in Element logged in as the bot, Settings → Sessions, sign out every session but the current ones (the bot's and the call worker's). Otherwise they can show as unverified sessions of the bot.
-
-### Verifying the bot (recommended)
-
-Verification adds the green shield: it confirms to you that this bot is really yours. It takes a minute, by comparing emoji:
-
-1. Log in to Element as the bot in a separate browser or a private window (e.g. [app.element.io](https://app.element.io)); skip this if the bot's account is still logged in from when you created it. If Element asks to verify that session, use the recovery key; **never choose "Reset"**, that would replace the keys the bot uses.
-2. In your own Element, open the bot's profile → **Verify**.
-3. Accept the request in the bot's session and check that both sides show the same emoji.
-4. Done. You can log the bot's Element session out afterwards; the bot itself is not affected.
 
 ## Troubleshooting
 

@@ -1181,7 +1181,7 @@ export class RoomPlayer {
   restore(saved: SavedRoom, fresh: boolean): void {
     this.tracks.current = saved.current;
     this.tracks.queue = [...saved.queue];
-    // A state of 2.1 kept what was still loading apart.
+    // A state of a 2.1 development version kept what was still loading apart.
     if (saved.pending) {
       const info = new Map(saved.pending.info);
       const { name, label, dedupe } = saved.pending;

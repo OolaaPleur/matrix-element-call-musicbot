@@ -8,7 +8,7 @@ import type { Track } from "./track_meta.ts";
 
 const log = makeLogger("playback_state");
 
-/** A playlist or saved queue that was still loading, as 2.1 saved it. Now such tracks wait in the queue
+/** A playlist or saved queue that was still loading, as a 2.1 development version saved it. Now such tracks wait in the queue
  *  itself (`unloaded`), and this is only read. */
 export interface PendingLoad {
   name: string;

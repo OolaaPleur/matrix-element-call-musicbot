@@ -1,6 +1,6 @@
 {
   "name": "matrix-element-call-musicbot",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "description": "Matrix bot that plays music into Element Call, controlled by chat commands",
