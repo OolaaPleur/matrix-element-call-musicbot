@@ -17,6 +17,10 @@ const FILTERS: Record<CoverSize, string> = {
   small: "scale=240:240:force_original_aspect_ratio=increase,crop=240:240",
 };
 
+const SQUARE = "crop=ih:ih,scale='min(480,iw)':-2";
+// Bars were within 3 of one colour on real thumbnails, the sides of music videos 130 and more away.
+const BAR_TOLERANCE = 12;
+
 /** Width and height from the JPEG's start-of-frame segment. */
 export function jpegSize(data: Buffer): [number, number] {
   for (let i = 2; i + 9 < data.length && data[i] === 0xff; i += 2 + data.readUInt16BE(i + 2)) {
@@ -40,10 +44,34 @@ async function fetchImage(url: string, proxy: string, signal: AbortSignal): Prom
   return readLimited(res, MAX_BYTES);
 }
 
-function toJpeg(image: Buffer, size: CoverSize, signal: AbortSignal): Promise<Buffer> {
+/** Is this 16:9 picture a square one with a plain bar on each side? YouTube makes album art into a video
+ *  thumbnail that way. */
+async function hasSideBars(image: Buffer, [width, height]: [number, number], signal: AbortSignal): Promise<boolean> {
+  if (Math.abs(width / height - 16 / 9) > 0.03) return false;
+  const w = 320, h = 180, bar = (w - h) / 2 - 3; // 3: the soft edge of the square
+  const raw = await convert(image, ["-vf", `scale=${w}:${h}`, "-pix_fmt", "rgb24", "-f", "rawvideo"], signal);
+  if (raw.length !== w * h * 3) return false;
+  const plain = (from: number, edge: number): boolean => {
+    for (let y = 0; y < h; y++) {
+      for (let x = from; x < from + bar; x++) {
+        for (let c = 0; c < 3; c++) if (Math.abs(raw[(y * w + x) * 3 + c]! - raw[edge * 3 + c]!) > BAR_TOLERANCE) return false;
+      }
+    }
+    return true;
+  };
+  return plain(0, 0) && plain(w - bar, w - 1); // compared with the outermost pixel
+}
+
+async function toJpeg(image: Buffer, size: CoverSize, signal: AbortSignal): Promise<Buffer> {
+  const jpeg = (filter: string): Promise<Buffer> => convert(image, ["-vf", filter, "-pix_fmt", "yuvj420p", "-f", "mjpeg"], signal);
+  const picture = await jpeg(FILTERS[size]);
+  return size === "large" && (await hasSideBars(image, jpegSize(picture), signal)) ? jpeg(SQUARE) : picture;
+}
+
+/** The picture through ffmpeg. */
+function convert(image: Buffer, output: string[], signal: AbortSignal): Promise<Buffer> {
   const child = spawn("ffmpeg", [
-    "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0",
-    "-frames:v", "1", "-vf", FILTERS[size], "-pix_fmt", "yuvj420p", "-f", "mjpeg", "pipe:1",
+    "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "pipe", "-i", "pipe:0", "-frames:v", "1", ...output, "pipe:1",
   ], { stdio: ["pipe", "pipe", "ignore"], signal, killSignal: "SIGKILL" });
   const out: Buffer[] = [];
   child.stdout.on("data", (d: Buffer) => out.push(d));

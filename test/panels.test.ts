@@ -22,8 +22,14 @@ const A = "!a:x";
 const ME = "@alice:x";
 
 before(async () => {
-  const image = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=red:s=1280x720", "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"]).stdout;
+  const image = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=1280x720", "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"]).stdout;
+  // a test pattern of the given width on a brown 1280x720 ground
+  const framed = (width: number, x: number): Buffer => spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=0x4b3d1b:s=1280x720",
+    "-f", "lavfi", "-i", `testsrc=s=${width}x720`, "-filter_complex", `overlay=${x}:0`, "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"]).stdout;
+  const pictures = new Map([["/art.png", framed(720, 280)], ["/old-video.png", framed(960, 160)], ["/one-bar.png", framed(1000, 280)]]);
   server = createServer((req, res) => {
+    const picture = pictures.get(req.url ?? "");
+    if (picture) return void res.end(picture);
     if (req.url === "/slow.png") return void setTimeout(() => res.end(image), 1000);
     if (req.url === "/big.png") return void res.end(Buffer.alloc(6 * 1024 * 1024));
     if (req.url === "/bad.png") return void res.end("not a picture");
@@ -121,6 +127,17 @@ describe("the cover", () => {
     await assert.rejects(fetchCover("file:///etc/passwd", "large", "", 5000), /not an http/);
   });
 
+  it("loses the plain bars YouTube puts beside square art, and nothing else", async () => {
+    const size = async (path: string, kind: "large" | "small" = "large"): Promise<number[]> => {
+      const cover = await fetchCover(base + path, kind, "", 5000);
+      return [cover.width, cover.height];
+    };
+    assert.deepEqual(await size("/art.png"), [480, 480]);
+    assert.deepEqual(await size("/art.png", "small"), [240, 240]);
+    assert.deepEqual(await size("/old-video.png"), [640, 360], "a 4:3 picture between black bars is wider than the square");
+    assert.deepEqual(await size("/one-bar.png"), [640, 360]);
+  });
+
   it("goes out as one m.image with the text as caption and becomes `Played:` when the track is over", async () => {
     const r = make({ cover: "large", buttons: false });
     r.thumbnail("/pic.png");
@@ -147,15 +164,15 @@ describe("the cover", () => {
     const r = make({ cover: "large", buttons: false });
     r.thumbnail("/pic.png");
     await r.cmd(A, "join");
-    await r.cmd(A, "play one_3");
+    await r.cmd(A, "play one_9");
     await r.cmd(A, "play two_600");
     await r.cmd(A, "play three_600");
-    await sleep(900);
+    await sleep(1500);
     await r.cmd(A, "skip");
-    await sleep(300);
+    await sleep(800);
     await r.cmd(A, "leave");
     const played = r.sent().filter((c) => c["m.relates_to"]).map((c) => (c["m.new_content"] as { body: string }).body);
-    assert.deepEqual(played, ["Played: Artist - one_3", "Played: Artist - two_600", "Played: Artist - three_600"]);
+    assert.deepEqual(played, ["Played: Artist - one_9", "Played: Artist - two_600", "Played: Artist - three_600"]);
     assert.equal(r.sent().filter((c) => c["msgtype"] === "m.image").length, 3);
   });
 

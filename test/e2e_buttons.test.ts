@@ -83,7 +83,7 @@ describe("covers and buttons end to end", () => {
   let dir: string, room: string;
 
   before(async () => {
-    const png = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=blue:s=1280x720", "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"]).stdout;
+    const png = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=1280x720", "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"]).stdout;
     server = createServer((_req, res) => res.end(png));
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     bot = await register(uniq("musicbot"));
