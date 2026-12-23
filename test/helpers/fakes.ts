@@ -36,6 +36,8 @@ export class FakeMatrix implements MatrixPort {
   plain = new Map<string, RawEvent>();
   onRoomEvent(h: (roomId: string, ev: RawEvent, meta: RoomEventMeta) => void): void { this.roomHandler = h; }
   onInvite(h: (roomId: string, inviter: string) => void): void { this.inviteHandler = h; }
+  leaveHandler: (roomId: string) => void = () => {};
+  onLeave(h: (roomId: string) => void): void { this.leaveHandler = h; }
   async prepare(): Promise<void> {}
   async start(): Promise<void> {}
   async joinedRooms(): Promise<string[]> { return this.joined; }

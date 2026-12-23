@@ -57,6 +57,7 @@ export class Panels {
   private readonly bot: IntegratedBot;
   /** the "now playing" message of each call room */
   private readonly live = new Map<string, Post>();
+  private readonly publishing = new Map<string, Promise<void>>();
   /** messages whose buttons work, by event id */
   private readonly posts = new Map<string, Post>();
   private readonly presses = new Map<string, { eventId: string; key: string; sender: string }>();
@@ -103,8 +104,16 @@ export class Panels {
     };
     this.live.set(roomId, post);
     const size = this.bot.config.COVER;
-    if (size !== "none" && track.thumbnail) this.bot.trackTask(this.publishWithCover(post, text, track.thumbnail, size));
-    else this.publish(post, { msgtype: "m.text", body: text });
+    if (size !== "none" && track.thumbnail) {
+      const publishing = this.publishWithCover(post, text, track.thumbnail, size);
+      this.publishing.set(roomId, publishing.catch(() => {}));
+      this.bot.trackTask(publishing);
+    } else this.publish(post, { msgtype: "m.text", body: text });
+  }
+
+  /** Resolves when the room's "now playing" message is in the send queue. */
+  async sent(roomId: string): Promise<void> {
+    await this.publishing.get(roomId);
   }
 
   /** Make the picture ready while the bot is still joining the call. */

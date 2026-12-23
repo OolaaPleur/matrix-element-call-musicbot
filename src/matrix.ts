@@ -291,6 +291,8 @@ export interface MatrixPort {
   onRoomEvent(handler: (roomId: string, ev: RawEvent, meta: RoomEventMeta) => void): void;
   /** Called when the bot is invited to a room (`inviter` = sender of the invite). Never throws into the library. */
   onInvite(handler: (roomId: string, inviter: string) => void): void;
+  /** Called when the bot is no longer in a room (left, kicked, banned). */
+  onLeave(handler: (roomId: string) => void): void;
   /** Verify identity, prepare crypto, upload device keys (so the device can be cross-signed), without syncing yet. */
   prepare(): Promise<void>;
   /** Start syncing; resolves after the first batch (what happened while the bot was down) is processed. */
@@ -374,6 +376,17 @@ class SdkSession implements MatrixPort {
         handler(roomId, String(ev?.sender ?? ""));
       } catch (e) {
         log.error("invite handler failed", e);
+      }
+    });
+  }
+
+  onLeave(handler: (roomId: string) => void): void {
+    const log = makeLogger("events");
+    this.client.on("room.leave", (roomId: string) => {
+      try {
+        handler(roomId);
+      } catch (e) {
+        log.error("leave handler failed", e);
       }
     });
   }

@@ -58,6 +58,8 @@ export const DEFAULTS = {
   playlistConcurrency: 4, logLevel: "INFO", logFile: "logs/musicbot.log", cleanEnabled: true,
   cleanFile: "logs/musicbot.clean.log", cleanFilterNoise: true, logMaxBytes: 2_000_000, logBackups: 5,
   showProgressMessages: false, richFormatting: false, quietMode: true, libraryEnabled: true, musicDir: "music",
+  webEnabled: false, webListen: "127.0.0.1", webPort: 8095, webPublicUrl: "", webLinkHours: 24, webAnnounceLink: true,
+  webUploads: false, webUploadMaxMb: 100, webUploadTotalMb: 2000,
 };
 
 export function defaultsText(): string {
@@ -122,6 +124,15 @@ export function defaultsText(): string {
     `ui.reaction_buttons = ${d.reactionButtons}`,
     `library.enabled = ${d.libraryEnabled}`,
     `library.music_dir = ${d.musicDir}`,
+    `web.enabled = ${d.webEnabled}`,
+    `web.listen = ${d.webListen}`,
+    `web.port = ${d.webPort}`,
+    `web.public_url = ""`,
+    `web.link_hours = ${d.webLinkHours}`,
+    `web.announce_link = ${d.webAnnounceLink}`,
+    `web.uploads = ${d.webUploads}`,
+    `web.upload_max_mb = ${d.webUploadMaxMb}`,
+    `web.upload_total_mb = ${d.webUploadTotalMb}`,
     `audio.cache_max_bytes minimum in size_lru mode = ${MIN_AUDIO_CACHE_MAX_BYTES} (200MB)`,
   ].join("\n");
 }
@@ -150,6 +161,21 @@ export interface Login {
   homeserver: string;
   userId: string;
   accessToken: string;
+}
+
+export interface WebSettings {
+  enabled: boolean;
+  /** why it can't be started */
+  error: string;
+  listen: string;
+  port: number;
+  /** what people open; no trailing slash */
+  publicUrl: string;
+  linkHours: number;
+  announceLink: boolean;
+  uploads: boolean;
+  uploadMaxMb: number;
+  uploadTotalMb: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, dataDir: string = DATA_DIR) {
@@ -232,6 +258,38 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, dataDir: string
   const playlistMaxTracks = int("PLAYLIST_MAX_TRACKS_PER_REQUEST", "playlist", "max_tracks_per_request", d.playlistMaxTracks);
   const playlistConcurrency = int("PLAYLIST_BACKGROUND_LOAD_CONCURRENCY", "playlist", "background_load_concurrency", d.playlistConcurrency);
 
+  // The web player is an extra: a wrong value switches it off with an error, the bot starts all the same.
+  const web = (): WebSettings => {
+    const off: WebSettings = {
+      enabled: false, error: "", listen: d.webListen, port: d.webPort, publicUrl: d.webPublicUrl, linkHours: d.webLinkHours,
+      announceLink: d.webAnnounceLink, uploads: d.webUploads, uploadMaxMb: d.webUploadMaxMb, uploadTotalMb: d.webUploadTotalMb,
+    };
+    let enabled = false;
+    try {
+      enabled = bool("WEB_ENABLED", "web", "enabled", d.webEnabled);
+      const settings: WebSettings = {
+        enabled, error: "",
+        listen: strOr("WEB_LISTEN", "web", "listen", d.webListen).trim(),
+        port: int("WEB_PORT", "web", "port", d.webPort),
+        publicUrl: str("WEB_PUBLIC_URL", "web", "public_url", d.webPublicUrl).trim().replace(/\/+$/, ""),
+        linkHours: float("WEB_LINK_HOURS", "web", "link_hours", d.webLinkHours),
+        announceLink: bool("WEB_ANNOUNCE_LINK", "web", "announce_link", d.webAnnounceLink),
+        uploads: bool("WEB_UPLOADS", "web", "uploads", d.webUploads),
+        uploadMaxMb: int("WEB_UPLOAD_MAX_MB", "web", "upload_max_mb", d.webUploadMaxMb),
+        uploadTotalMb: int("WEB_UPLOAD_TOTAL_MB", "web", "upload_total_mb", d.webUploadTotalMb),
+      };
+      if (settings.port > 65535) throw new ConfigError(`web.port must be at most 65535, got: ${settings.port}`);
+      if (settings.linkHours <= 0 || settings.linkHours > 24 * 365) throw new ConfigError("web.link_hours must be between 0 and 8760");
+      if (settings.publicUrl && !/^https?:\/\/[^\s#?]+$/i.test(settings.publicUrl)) {
+        throw new ConfigError(`web.public_url must be an http(s) address without ? or #, got: '${settings.publicUrl}'`);
+      }
+      return settings;
+    } catch (e) {
+      if (!(e instanceof ConfigError)) throw e;
+      return { ...off, enabled: enabled || raw("WEB_ENABLED", "web", "enabled") !== undefined, error: e.message };
+    }
+  };
+
   const config = {
     configFile,
     MATRIX_HOMESERVER: String(login["homeserver"] ?? "").replace(/\/+$/, ""),
@@ -304,6 +362,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, dataDir: string
     PROXY: str("PROXY", "audio", "proxy", d.proxy),
     LIBRARY_ENABLED: bool("LIBRARY_ENABLED", "library", "enabled", d.libraryEnabled),
     MUSIC_DIR: rooted(tidy(expandUser(strOr("MUSIC_DIR", "library", "music_dir", d.musicDir)))),
+    WEB: web(),
   };
   if (config.VOLUME_PERCENT > 200) throw new ConfigError("VOLUME_PERCENT/audio.volume_percent must be between 0 and 200");
   if (playlistMaxTracks < 1) throw new ConfigError("PLAYLIST_MAX_TRACKS_PER_REQUEST/playlist.max_tracks_per_request must be >= 1");

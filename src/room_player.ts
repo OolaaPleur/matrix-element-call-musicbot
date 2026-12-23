@@ -210,6 +210,7 @@ export class RoomPlayer {
       return false;
     }
     this.say("joined_element_call");
+    this.bot.web.joined(this.roomId);
     await this.applyAudioSettings();
     await this.playbackLock.run(async () => {
       // Continue where the bot left off, if it kept the place.

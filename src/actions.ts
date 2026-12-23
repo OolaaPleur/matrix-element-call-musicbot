@@ -103,10 +103,12 @@ export class Actions {
       // Left an empty call and would come back: a person's `leave` ends that.
       if (!player || !this.bot.awaiting(player)) return fail("not_currently_call");
       player.parked!.wait = false;
+      this.bot.web.end(callRoom);
       this.bot.stateChanged();
       return ok({ returnCancelled: true });
     }
     await player.leave();
+    this.bot.web.end(callRoom);
     this.bot.stateChanged();
     return ok({ returnCancelled: false });
   }
@@ -212,7 +214,7 @@ export class Actions {
   }
 
   /** A track or a folder of the music folder; `front`: play it next instead of last. */
-  async addLocal(callRoom: string, hit: Hit, o: { front?: boolean } = {}): Promise<ActionResult<Played>> {
+  async addLocal(callRoom: string, hit: Hit, o: { front?: boolean; shuffle?: boolean } = {}): Promise<ActionResult<Played>> {
     const bot = this.bot, front = o.front ?? false;
     const player = bot.playerOf(callRoom);
     const refused = await this.overLimit(player);
@@ -224,6 +226,8 @@ export class Actions {
       if (hit.kind === "folder" && all.length && !fresh.length) return fail("all_tracks_from_are", { playlist_name: name });
       const max = bot.config.PLAYLIST_MAX_TRACKS_PER_REQUEST;
       const sources: Downloaded[] = [];
+      // Shuffled before the limit: a big folder gives a different pick each time.
+      if (o.shuffle) shuffle(fresh);
       for (const path of hit.kind === "folder" ? fresh.slice(0, max) : all) {
         const [there, source] = await bot.music.source(LOCAL + path);
         if (there) sources.push(source);
@@ -352,11 +356,32 @@ export class Actions {
     return moved ? ok({ track: moved, position: to }) : fail("usage_move", { prefix: this.bot.prefix });
   }
 
-  /** Play upcoming track `position` now; the others stay, in order. */
-  async jump(callRoom: string, position: number): Promise<ActionResult> {
+  /** Put an upcoming track before another one (null: at the end): those very tracks, wherever they are
+   *  by now. */
+  async moveBefore(callRoom: string, track: Track, before: Track | null): Promise<ActionResult> {
+    const player = this.bot.playerOf(callRoom);
+    const moved = await player.playbackLock.run(() => {
+      const queue = player.tracks.queue;
+      const from = queue.indexOf(track);
+      if (from < 0 || (before && !queue.includes(before))) return false;
+      if (before !== track) {
+        queue.splice(from, 1);
+        queue.splice(before ? queue.indexOf(before) : queue.length, 0, track);
+      }
+      return true;
+    });
+    player.ensureLoader();
+    this.bot.stateChanged();
+    return moved ? done : fail("no_track_at_position", { position: 0 });
+  }
+
+  /** Play an upcoming track (its number as `queue` shows it, or that very track) now; the others stay,
+   *  in order. */
+  async jump(callRoom: string, which: number | Track): Promise<ActionResult> {
     const player = this.joined(callRoom, "jump");
     if ("ok" in player) return player;
-    const target = player.tracks.queue[position - 1];
+    const target = typeof which === "number" ? player.tracks.queue[which - 1] : which;
+    const position = typeof which === "number" ? which : 0;
     if (!target) return fail("no_track_at_position", { position });
     // Not loaded yet: the current track plays on until it is, and stays if it can't be.
     if (target.unloaded) {
@@ -399,13 +424,18 @@ export class Actions {
 
   // ── playback ──────────────────────────────────────────────────────────────
 
-  async skip(callRoom: string, notice: Notice): Promise<ActionResult> {
+  /** `only`: skip if that track is still the current one (two people pressing at once skip one track). */
+  async skip(callRoom: string, notice: Notice, only?: Track): Promise<ActionResult> {
     const player = this.joined(callRoom, "skip");
     if ("ok" in player) return player;
     const at = now();
     if (at - player.lastSkipAt < this.bot.config.SKIP_COOLDOWN_SECONDS) return fail("skip_already_progress");
-    let empty = false, stillLoading = false;
+    let empty = false, stillLoading = false, gone = false;
     await player.playbackLock.run(async () => {
+      if (only && player.tracks.current !== only) {
+        gone = true;
+        return;
+      }
       // Nothing plays and the next one is still loading: there is nothing to skip.
       if (!player.tracks.current && (!player.tracks.queue.length || player.tracks.queue[0]!.unloaded)) {
         empty = true;
@@ -417,6 +447,7 @@ export class Actions {
       }
     });
     this.bot.stateChanged();
+    if (gone) return fail("no_track_at_position", { position: 0 });
     // Skipped again while the next playlist track is still loading.
     return empty ? fail(stillLoading ? "loading_next_track" : "queue_empty") : done;
   }
@@ -497,6 +528,8 @@ export class Actions {
     const player = away?.parked && !away.wantsCall ? away : this.joined(callRoom, "stop");
     if ("ok" in player) return player;
     await player.stop();
+    // It was waiting outside: with nothing to come back for, that is being sent away.
+    if (!player.wantsCall) this.bot.web.end(callRoom);
     this.bot.stateChanged();
     return done;
   }

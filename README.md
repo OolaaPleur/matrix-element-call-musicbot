@@ -314,6 +314,15 @@ Every setting is listed with its default in [`config/config.example.toml`](confi
 | `audio.soundcloud_fallback` | `true` | A text `play` that fails on YouTube tries SoundCloud once |
 | `library.enabled` | `true` | [Your own music](#your-own-music) (env `LIBRARY_ENABLED`) |
 | `library.music_dir` | `"music"` | The folder with it; relative to the bot's folder (env `MUSIC_DIR`) |
+| `web.enabled` | `false` | The [web player](#web-player) (env `WEB_ENABLED`) |
+| `web.listen` | `"127.0.0.1"` | Address it listens on (env `WEB_LISTEN`) |
+| `web.port` | `8095` | Port (env `WEB_PORT`) |
+| `web.public_url` | `""` | The address people open, put into the links; without it none are given out (env `WEB_PUBLIC_URL`) |
+| `web.link_hours` | `24` | How long a link works at most (env `WEB_LINK_HOURS`) |
+| `web.announce_link` | `true` | Post the link when the bot joins a call (env `WEB_ANNOUNCE_LINK`) |
+| `web.uploads` | `false` | Let the page add files to the bot's library (env `WEB_UPLOADS`) |
+| `web.upload_max_mb` | `100` | Largest upload (env `WEB_UPLOAD_MAX_MB`) |
+| `web.upload_total_mb` | `2000` | All uploads together (env `WEB_UPLOAD_TOTAL_MB`) |
 | `ui.cover` | `"large"` | Picture in "now playing": `large`, `small` or `none` |
 | `ui.reaction_buttons` | `true` | [Buttons](#buttons) under the bot's messages |
 | `audio.ytdlp_cookies_file` | unset | Cookies for yt-dlp when YouTube asks to sign in (see [Troubleshooting](#troubleshooting)) |

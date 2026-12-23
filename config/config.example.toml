@@ -97,6 +97,24 @@ background_load_concurrency = 4
 enabled = true
 music_dir = "music"
 
+[web]
+# A web page to control the call's music (off by default). The bot posts its link when it joins a call;
+# whoever has the link controls the music of that room until it expires. See "Web player" in the README.
+# (env WEB_ENABLED, WEB_LISTEN, WEB_PORT, WEB_PUBLIC_URL, WEB_LINK_HOURS, WEB_ANNOUNCE_LINK,
+# WEB_UPLOADS, WEB_UPLOAD_MAX_MB, WEB_UPLOAD_TOTAL_MB)
+enabled = false
+# Docker: "0.0.0.0" inside the container, published on 127.0.0.1 (see docker-compose.yml)
+listen = "127.0.0.1"
+port = 8095
+# What people open, e.g. "https://music.example.org"; needed for the links
+public_url = ""
+link_hours = 24
+# post the link when the bot joins a call ("!m web" shows it either way)
+announce_link = true
+uploads = false
+upload_max_mb = 100
+upload_total_mb = 2000
+
 [logging]
 # DEBUG | INFO | WARNING | ERROR; the LOG_LEVEL environment variable overrides it
 level = "INFO"

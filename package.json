@@ -9,7 +9,7 @@
     "setup": "node src/setup.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --test --test-force-exit --test-concurrency=1 --test-timeout=600000 test/*.test.ts",
-    "test:unit": "node --test --test-force-exit test/unit.test.ts test/boundary.test.ts test/multiroom.test.ts test/worker_host.test.ts test/commands.test.ts test/queue_moves.test.ts test/waiting.test.ts test/library.test.ts test/comeback.test.ts test/worker_play.test.ts test/radio.test.ts test/ytdlp.test.ts test/panels.test.ts"
+    "test:unit": "node --test --test-force-exit test/unit.test.ts test/boundary.test.ts test/multiroom.test.ts test/worker_host.test.ts test/commands.test.ts test/queue_moves.test.ts test/waiting.test.ts test/library.test.ts test/comeback.test.ts test/worker_play.test.ts test/radio.test.ts test/ytdlp.test.ts test/panels.test.ts test/web.test.ts"
   },
   "dependencies": {
     "@matrix-org/matrix-sdk-crypto-nodejs": "0.7.0",

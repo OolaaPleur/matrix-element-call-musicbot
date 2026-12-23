@@ -19,6 +19,7 @@ import { SavedQueueStore } from "./saved_queues.ts";
 import { displayTitle, type Track } from "./track_meta.ts";
 import { YtDlp } from "./ytdlp.ts";
 import { DIGITS, NEXT, PAUSE, PREVIOUS, Panels, REMOVE, SKIP, plainEmoji, type Post } from "./panels.ts";
+import { WebPlayer } from "./web.ts";
 
 const log = makeLogger("bot");
 
@@ -45,7 +46,7 @@ export type Priority = "critical" | "normal" | "noisy";
 const PRIORITY: Record<Priority, number> = { critical: 0, normal: 1, noisy: 2 };
 
 const COMMANDS = new Set([
-  "help", "config", "defaults", "join", "leave", "play", "playnext", "search", "remove", "lang", "queue", "nowplaying",
+  "help", "config", "defaults", "join", "leave", "web", "play", "playnext", "search", "remove", "lang", "queue", "nowplaying",
   "diag", "audio", "normalize", "fadein", "volume", "history", "save", "queues", "deletequeue", "renamequeue", "load",
   "skip", "loop", "shuffle", "pause", "resume", "stop", "status", "seek", "clear", "radio", "soundcloud",
   "prev", "jump", "move", "file", "files",
@@ -168,6 +169,7 @@ export class IntegratedBot {
   readonly music: MusicLibrary;
   /** messages with covers and buttons */
   readonly panels: Panels;
+  readonly web: WebPlayer;
   /** what commands (and later the web page) do to a call */
   readonly actions: Actions;
   private savedRooms = new Map<string, SavedRoom>();
@@ -183,7 +185,7 @@ export class IntegratedBot {
   readonly players = new Map<string, RoomPlayer>();
   /** command room -> call room, after `join <room id>` from another room */
   readonly controlRooms = new Map<string, string>();
-  private readonly dataDir: string;
+  readonly dataDir: string;
   private readonly workerEnv: Record<string, string>;
   private firstSyncDone = false;
   // Commands sent before this process started are not run (seen 2026-11-25: three old
@@ -226,6 +228,7 @@ export class IntegratedBot {
     this.dataDir = o.dataDir ?? DATA_DIR;
     this.decryptRetrySeconds = o.decryptRetrySeconds ?? DECRYPT_RETRY_SECONDS;
     this.panels = new Panels(this);
+    this.web = new WebPlayer(this);
     this.actions = new Actions(this);
     this.ytdlp = new YtDlp(this.dataDir, { autoUpdate: config.YTDLP_AUTO_UPDATE, proxy: config.PROXY });
     this.library = new AudioQueue(config.AUDIO_DIR, {
@@ -289,6 +292,7 @@ export class IntegratedBot {
 
     matrix.onRoomEvent((roomId, ev, meta) => this.onRoomEvent(roomId, ev, meta));
     matrix.onInvite((roomId, inviter) => this.trackTask(this.onInvite(roomId, inviter)));
+    matrix.onLeave((roomId) => this.web.end(roomId));
   }
 
   get userId(): string {
@@ -448,6 +452,7 @@ export class IntegratedBot {
 
   /** Something that is saved changed: write it soon (once for several changes). */
   stateChanged(): void {
+    this.web.changed();
     if (this.stateScheduled) return;
     this.stateScheduled = true;
     setImmediate(() => {
@@ -513,6 +518,8 @@ export class IntegratedBot {
       log.warn(`seed call participants: ${errText(e)}`);
       return;
     }
+    // Removed from a room while we were away: its links are over.
+    for (const roomId of this.web.links.rooms()) if (!rooms.includes(roomId)) this.web.end(roomId);
     for (const roomId of rooms) {
       try {
         for (const ev of await this.matrix.roomState(roomId)) if (ev.type === CALL_MEMBER_TYPE) this.onCallMember(roomId, ev, true);
@@ -765,6 +772,7 @@ export class IntegratedBot {
       `Music folder: ${c.LIBRARY_ENABLED ? c.MUSIC_DIR : "Off"}`,
       `Cover: ${c.COVER}`,
       `Reaction buttons: ${onoff(c.REACTION_BUTTONS)}`,
+      `Web player: ${c.WEB.enabled ? c.WEB.publicUrl || `${c.WEB.listen}:${c.WEB.port}` : "Off"}`,
       `Skip cooldown: ${s(c.SKIP_COOLDOWN_SECONDS)}`,
       `Worker restarts: ${c.WORKER_MAX_RESTART_ATTEMPTS}`,
       `Worker heartbeat: ${s(c.WORKER_HEARTBEAT_INTERVAL)}`,
@@ -844,6 +852,7 @@ export class IntegratedBot {
       return true;
     });
     if (!left) return;
+    this.web.leftEmpty(player.roomId, player.parked ? player.parked.leftAt + minutes * 60_000 : null);
     // Tell the call room and every room whose commands were bound to it.
     const rooms = [player.roomId, ...[...this.controlRooms].filter(([, t]) => t === player.roomId).map(([r]) => r)];
     const key = player.parked ? "left_call_alone_return" : "left_call_alone";
@@ -962,6 +971,9 @@ export class IntegratedBot {
         }
         return;
       }
+      case "web":
+        this.web.command(room, this.callRoomFor(room), args);
+        return;
       case "leave": {
         const result = await this.actions.leave(this.callRoomFor(room));
         if (!result.ok) return this.sayFailure(room, result);
@@ -1503,6 +1515,7 @@ export class IntegratedBot {
     if (leftovers.length) this.stateKey = "restored";
     this.panels.retireLeftovers(leftovers);
     this.restoreState();
+    await this.web.start();
     await this.matrix.start();
     this.startLoops();
     await this.seedCallParticipants();
@@ -1520,6 +1533,7 @@ export class IntegratedBot {
     this.writeState();
     this.stateClosed = true;
     this.closing.abort();
+    this.web.stop();
     this.ytdlp.stop();
     this.music.close();
     this.watchdog?.cancel();

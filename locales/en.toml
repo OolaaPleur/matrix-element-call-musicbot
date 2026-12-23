@@ -181,6 +181,21 @@ folder_queued = { one = "✅ Added {count} track from `{name}`", other = "✅ Ad
 folder_queued_next = { one = "✅ Plays next: {count} track from `{name}`", other = "✅ Plays next: {count} tracks from `{name}`" }
 local_file_gone = "⚠️ Skipped, the file is gone: {title}"
 local_files_gone = { one = "⚠️ Skipped {count} track whose file is gone", other = "⚠️ Skipped {count} tracks whose files are gone" }
+web_off = "ℹ️ The web player is off. Set `enabled = true` and `public_url` under `[web]` in config.toml (see the README)."
+usage_web = "❌ Usage: {prefix} web [new]"
+web_link = "🎛️ Control the music in a browser (anyone with this link can): {url}"
+web_link_with_call = "ℹ️ The link comes with the call: join one first (`{prefix} join`)."
+web_link_revoked = "✅ The old links of this call no longer work. A new one comes with the call."
+web_playlist_added = "Added from playlist {name}: {count}"
+web_err_link = "This link no longer works."
+web_err_busy = "Too many requests, try again in a while."
+web_err_unknown = "That request makes no sense here."
+web_err_failed = "That didn't work. The bot's log has the details."
+web_err_too_large = "Too large."
+web_err_gone = "That is no longer there: the list has changed."
+web_err_single_only = "A playlist can only be added to the end of the queue."
+web_err_past_end = "The track is shorter than that."
+web_err_exists = "A saved queue named {name} already exists."
 help = """
 🎵 Commands  (prefix: {prefix})
 
@@ -195,6 +210,7 @@ Playback
 {prefix} radio <url> - play an internet radio stream
 {prefix} file [next] <words> - add a track or folder from the music folder
 {prefix} files [folder] [page] - list the music folder
+{prefix} web [new] - the link to control this call in a browser
 {prefix} search (sr) <query> - show {results} results; then {prefix} play <n> / {prefix} playnext <n>
 {prefix} queue (q) - show queue with ETA
 {prefix} remove (rm) <n> - remove track n of the queue
