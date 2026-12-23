@@ -131,6 +131,8 @@ export interface AudioQueueOptions {
   audioQuality?: string;
   cookiesFile?: string | null;
   proxy?: string;
+  /** which yt-dlp to run (ytdlp.ts); default: the one on PATH */
+  ytdlpCommand?: () => string | null;
 }
 
 /** Downloads with caching and pre-roll silence. */
@@ -149,6 +151,7 @@ export class AudioQueue {
   readonly audioQuality: string;
   readonly cookiesFile: string | null;
   readonly proxy: string;
+  private readonly ytdlpCommand: (() => string | null) | undefined;
   /** Tracks of every room's queue (current + upcoming): their files are never evicted or deleted. */
   inUseTracks: () => Iterable<Track> = () => [];
 
@@ -181,6 +184,7 @@ export class AudioQueue {
     this.audioQuality = pick(o.audioQuality, ["best", "medium", "worst"], "best");
     this.cookiesFile = o.cookiesFile || null;
     this.proxy = o.proxy ?? "";
+    this.ytdlpCommand = o.ytdlpCommand;
     this.enforceSizeLimit();
   }
 
@@ -206,6 +210,7 @@ export class AudioQueue {
   }
 
   private ytdlp(): string | null {
+    if (this.ytdlpCommand) return this.ytdlpCommand();
     const name = which("yt-dlp") ? "yt-dlp" : "youtube-dlp";
     return which(name) ? name : null;
   }

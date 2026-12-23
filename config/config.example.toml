@@ -50,6 +50,11 @@ proxy = "" # leave empty to use system proxy (same as "yt-dlp --proxy $PROXY" if
 # A "play <words>" whose YouTube search or download fails with an error tries
 # SoundCloud once and says so. Links are never replaced. (env SOUNDCLOUD_FALLBACK)
 soundcloud_fallback = true
+# Keep yt-dlp current: at start and once a day the newest stable release is
+# compared with the one in use; a newer one is downloaded from GitHub (checksum
+# verified) into data/yt-dlp/. The newer of that copy and the one on PATH runs.
+# false = no requests at all. (env YTDLP_AUTO_UPDATE)
+ytdlp_auto_update = true
 
 [worker]
 max_restart_attempts = 3

@@ -35,7 +35,7 @@ export function botEnv(dir: string, dataDir: string, audio: string, extra: Recor
   return {
     CONFIG_FILE: config, MUSICBOT_DATA_DIR: dataDir, AUDIO_DIR: join(dir, "audio"), SAVED_QUEUES_FILE: join(dataDir, "saved_queues.json"),
     LOG_FILE: join(dir, "logs", "musicbot.log"), CLEAN_LOG_FILE: join(dir, "logs", "musicbot.clean.log"),
-    MUSICBOT_WORKER_ROOT: FAKEPROJ, MATRIX_HOMESERVER: HS, ...toolEnv(dir, audio), ...extra,
+    MUSICBOT_WORKER_ROOT: FAKEPROJ, MATRIX_HOMESERVER: HS, YTDLP_AUTO_UPDATE: "false", ...toolEnv(dir, audio), ...extra,
   };
 }
 

@@ -65,7 +65,7 @@ const VALUES = [
 // those texts is still compared.
 const NEW_HELP_LINES = / \((seek|sk|clear|cl|soundcloud|sc)\) | radio </;
 // ... and the lines `config` and `defaults` got for the new settings.
-const NEW_SETTING_LINES = /^(worker\.resume_when_back_minutes|Resume when someone is back|audio\.soundcloud_fallback|SoundCloud fallback)/;
+const NEW_SETTING_LINES = /^(worker\.resume_when_back_minutes|Resume when someone is back|audio\.soundcloud_fallback|SoundCloud fallback|audio\.ytdlp_auto_update|yt-dlp auto-update)/;
 const LOOP_HELP: [RegExp, string][] = [
   [/^(.*loop \(lp\)) \[queue\|off\] - repeat the track \(toggle\) or the whole queue$/m, "$1 - toggle loop mode"],
   [/^(.*loop \(lp\)) \[queue\|off\] — повтор трека \(вкл\/выкл\) или всей очереди$/m, "$1 — повтор текущего трека вкл/выкл"],

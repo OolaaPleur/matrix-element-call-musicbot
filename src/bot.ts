@@ -16,6 +16,7 @@ import { RoomPlayer, now, type AudioSettings } from "./room_player.ts";
 import { SavedQueueStore, type SavedTrack } from "./saved_queues.ts";
 import { SpotifyError, isSpotifyLink, resolveSpotify } from "./spotify.ts";
 import { displayTitle, type Track } from "./track_meta.ts";
+import { YtDlp } from "./ytdlp.ts";
 
 const log = makeLogger("bot");
 
@@ -198,6 +199,7 @@ export class IntegratedBot {
   readonly prefix: string;
   readonly matrix: MatrixPort;
   readonly library: AudioQueue;
+  readonly ytdlp: YtDlp;
   readonly savedQueues: SavedQueueStore;
   readonly translations: Translations;
   readonly workerHost: CallWorkerHost;
@@ -223,6 +225,7 @@ export class IntegratedBot {
   private emitter: Task | null = null;
   private startupWarnings: string[] = [];
   private toolVersions: Record<string, string> = {};
+  private checked = false;
   private readonly playHistory = new Map<string, { title: string; duration: number | null; at: number }[]>();
   private readonly messages = new WorkQueue<OutboundMessage>((m) => m.rank);
   private readonly emits = new WorkQueue<Emit>();
@@ -250,6 +253,7 @@ export class IntegratedBot {
     this.prefix = config.COMMAND_PREFIX;
     this.dataDir = o.dataDir ?? DATA_DIR;
     this.decryptRetrySeconds = o.decryptRetrySeconds ?? DECRYPT_RETRY_SECONDS;
+    this.ytdlp = new YtDlp(this.dataDir, { autoUpdate: config.YTDLP_AUTO_UPDATE, proxy: config.PROXY });
     this.library = new AudioQueue(config.AUDIO_DIR, {
       autoAdvanceBuffer: config.AUTO_ADVANCE_BUFFER,
       prerollSilence: config.PREROLL_SILENCE,
@@ -264,6 +268,7 @@ export class IntegratedBot {
       audioQuality: config.AUDIO_QUALITY,
       cookiesFile: config.YTDLP_COOKIES_FILE,
       proxy: config.PROXY,
+      ytdlpCommand: () => this.ytdlp.command(),
     });
     this.library.inUseTracks = () => [...this.players.values()].flatMap((p) => p.tracks.tracks());
 
@@ -689,6 +694,7 @@ export class IntegratedBot {
       `Stream prefetch current: ${onoff(c.STREAM_PREFETCH_CURRENT)}`,
       `Stream retry to file on fail: ${onoff(c.STREAM_RETRY_TO_FILE_ON_FAIL)}`,
       `SoundCloud fallback: ${onoff(c.SOUNDCLOUD_FALLBACK)}`,
+      `yt-dlp auto-update: ${onoff(c.YTDLP_AUTO_UPDATE)}`,
       `Skip cooldown: ${s(c.SKIP_COOLDOWN_SECONDS)}`,
       `Worker restarts: ${c.WORKER_MAX_RESTART_ATTEMPTS}`,
       `Worker heartbeat: ${s(c.WORKER_HEARTBEAT_INTERVAL)}`,
@@ -987,6 +993,9 @@ export class IntegratedBot {
           `Startup checks: ${this.startupWarnings.length ? `${this.startupWarnings.length} warning(s)` : "ok"}`,
         ];
         const tools = Object.keys(this.toolVersions).sort().map((k) => `${k}=${this.toolVersions[k]}`);
+        // Asked each time: an update may have changed it since start-up.
+        const dlp = this.checked ? this.ytdlp.current() : null;
+        if (dlp) tools.push(`yt-dlp=${dlp.version} (${dlp.source})`);
         if (tools.length) lines.push(`Tool versions: ${tools.join(", ")}`);
         lines.push(...this.startupWarnings.slice(0, 3).map((x) => `- ${x}`));
         this.sendMessage(room, lines.join("\n"));
@@ -1521,9 +1530,10 @@ export class IntegratedBot {
   runStartupChecks(): void {
     const warnings: string[] = [];
     this.toolVersions = collectToolVersions();
+    this.checked = true;
     if (!this.workerHost.available) warnings.push("Call worker script not found (call features disabled)");
     if (!which("ffmpeg")) warnings.push("ffmpeg not found in PATH");
-    if (!which("yt-dlp") && !which("youtube-dlp")) warnings.push("yt-dlp/youtube-dlp not found in PATH");
+    if (!this.ytdlp.command()) warnings.push("yt-dlp/youtube-dlp not found in PATH");
     try {
       mkdirSync(this.library.audioDir, { recursive: true });
       const probe = join(this.library.audioDir, ".write_test");
@@ -1568,6 +1578,7 @@ export class IntegratedBot {
     this.startLoops();
     await this.seedCallParticipants();
     this.rejoinSaved();
+    this.ytdlp.start(); // in the background: start-up never waits for it
     log.info("Bot ready");
   }
 
@@ -1579,6 +1590,7 @@ export class IntegratedBot {
     this.writeState();
     this.stateClosed = true;
     this.closing.abort();
+    this.ytdlp.stop();
     this.watchdog?.cancel();
     for (const player of this.players.values()) player.shutdown();
     if (this.emitter) {
@@ -1606,7 +1618,5 @@ function collectToolVersions(): Record<string, string> {
   };
   capture("node", "node", ["--version"]);
   capture("ffmpeg", "ffmpeg", ["-version"]);
-  if (which("yt-dlp")) capture("yt-dlp", "yt-dlp", ["--version"]);
-  else if (which("youtube-dlp")) capture("youtube-dlp", "youtube-dlp", ["--version"]);
   return out;
 }
