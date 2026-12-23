@@ -276,6 +276,7 @@ export class RoomPlayer {
       this.emitTrackFinished("stopped");
       this.retireNowPlaying();
       const cleanup = this.tracks.tracks();
+      if (this.tracks.current) this.bot.remember(this.roomId, this.tracks.current);
       this.tracks.clearQueue();
       this.tracks.current = null;
       this.currentTrackStartedAt = null;
@@ -1043,7 +1044,11 @@ export class RoomPlayer {
     // `loop queue`: a finished or skipped track goes to the end (a failed one is dropped).
     if (previous && this.tracks.loopQueue && !o.drop) this.requeue(previous);
     const next = o.forceNext ? this.tracks.getNext() : this.tracks.getCurrentOrNext();
-    if (previous && previous !== next) this.library.maybeDeleteTrackFile(previous, "after_playback");
+    if (previous && previous !== next) {
+      this.library.maybeDeleteTrackFile(previous, "after_playback");
+      // A failed track is nothing to go back to.
+      if (!o.drop) this.bot.remember(this.roomId, previous);
+    }
 
     if (!next) {
       this.retireNowPlaying();
@@ -1196,6 +1201,54 @@ export class RoomPlayer {
     this.tracks.clearQueue();
     for (const track of dropped) this.library.maybeDeleteTrackFile(track, "after_playback");
     return dropped.length + pending + parked;
+  }
+
+  /** Stop the current track as a skip does, without starting anything. */
+  private async interrupt(): Promise<void> {
+    this.emitTrackFinished("skipped");
+    this.cancelPlaybackWait();
+    this.cancelAutoAdvance();
+    await this.worker.stopPlayback(false);
+  }
+
+  /** Play upcoming track `position` (from 1) now. Caller holds playbackLock. False: no such track. */
+  async jump(position: number): Promise<boolean> {
+    const queue = this.tracks.queue;
+    if (!(position >= 1 && position <= queue.length)) return false;
+    await this.interrupt();
+    queue.unshift(...queue.splice(position - 1, 1));
+    await this.advanceQueue({ forceNext: true, preStop: false });
+    return true;
+  }
+
+  /** Play the track that played last; the current one goes back to the front of the queue. Caller holds
+   *  playbackLock. False: nothing played before. */
+  async previous(): Promise<boolean> {
+    const target = this.bot.played.get(this.roomId)?.pop();
+    if (!target) return false;
+    await this.interrupt();
+    // With queue loop it also waits at the end of the queue: it is taken back from there.
+    if (this.tracks.loopQueue) this.unqueue(target.source_url);
+    const current = this.tracks.current;
+    if (current) {
+      delete current.stream_file_retry_done;
+      delete current.active_source;
+      this.tracks.queue.unshift(current);
+    }
+    this.tracks.queue.unshift(target);
+    // Not "current" any more: advancing must neither remember nor requeue it.
+    this.tracks.current = null;
+    this.retireNowPlaying();
+    await this.advanceQueue({ forceNext: true, preStop: false });
+    return true;
+  }
+
+  private unqueue(url: string | null | undefined): void {
+    if (!url) return;
+    const queued = this.tracks.queue.findIndex((t) => t.source_url === url);
+    if (queued >= 0) this.tracks.queue.splice(queued, 1);
+    const pending = this.pendingSources?.indexOf(url) ?? -1;
+    if (pending >= 0) this.pendingSources!.splice(pending, 1);
   }
 
   /** Skip the current track. Caller holds playbackLock. */

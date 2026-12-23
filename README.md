@@ -33,7 +33,7 @@ Related projects:
 - Plays in Element Call: stereo, configurable Opus bitrate
 - YouTube links, search, playlists and channels; Spotify links looked up on YouTube
 - SoundCloud search (also the stand-in when YouTube fails) and internet radio
-- Queue with ETA, play-next, seek, shuffle, track or queue loop, history and saved queues
+- Queue with ETA, play-next, previous, jump, move, seek, shuffle, track or queue loop, history and saved queues
 - Cover in the "now playing" message, and reactions under the bot's messages that work as buttons
 - Pauses when everyone leaves the call and comes back when someone joins, also after a restart
 - Keeps yt-dlp current by itself
@@ -226,8 +226,11 @@ The ones you need most:
 - `!m search` (`sr`, `find`) `<query>` — list the top 5 YouTube results; then `!m play <n>` or `!m playnext <n>` (for 5 minutes)
 - `!m queue` (`q`) — show queue with ETA, and the playlist tracks not loaded yet
 - `!m remove` (`rm`) `<n>` — remove track n from the queue
-- `!m nowplaying` (`np`) — show current track
+- `!m nowplaying` (`np`) — show current track and how far it is
 - `!m skip` (`s`) — skip current track
+- `!m prev` (`previous`, `back`) — play the track that played before; the current one goes back to the front of the queue. Again goes further back (the last 50 are kept, also over a restart)
+- `!m jump` `<n>` — play track n of the queue now; the others stay in order
+- `!m move` `<from> <to>` — move a track of the queue (numbers as `queue` shows them)
 - `!m pause` (`ps`) — pause; run it again (or `!m resume`, `rs`) to continue from the same spot
 - `!m stop` (`x`) — stop playback and clear queue
 - `!m seek` (`sk`) `<time>` — jump to `1:30`, `90`, `1:02:03`, or by `+30` / `-30` seconds

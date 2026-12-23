@@ -65,6 +65,19 @@ function isRoom(v: unknown): v is SavedRoom {
     (p === null || (isDict(p) && Array.isArray(p["sources"]) && Array.isArray(p["info"])));
 }
 
+/** What has played in each room, newest last (for `prev`). Beside the rooms, as a room with nothing to
+ *  continue has no entry there; files of older versions don't have it. */
+export function loadPlayed(path: string): Map<string, Track[]> {
+  try {
+    const data: unknown = JSON.parse(readFileSync(path, "utf8"));
+    const played = isDict(data) ? data["played"] : null;
+    if (!isDict(played)) return new Map();
+    return new Map(Object.entries(played).map(([room, list]) => [room, Array.isArray(list) ? list.filter(isTrack) : []]));
+  } catch {
+    return new Map();
+  }
+}
+
 /** A copy without what is only valid for this process (stream URLs expire). */
 export function savedTrack(track: Track): Track {
   const { stream_url: _url, active_source: _active, stream_file_retry_done: _retry, ...rest } = track;
@@ -92,9 +105,14 @@ export function loadState(path: string): Map<string, SavedRoom> {
   }
 }
 
-export function saveState(path: string, rooms: Map<string, SavedRoom>, nowPlaying: NowPlaying[] = []): void {
+export function saveState(
+  path: string, rooms: Map<string, SavedRoom>, nowPlaying: NowPlaying[] = [], played: Map<string, Track[]> = new Map(),
+): void {
   try {
-    writePrivateJson(path, { version: 1, rooms: Object.fromEntries(rooms), ...(nowPlaying.length ? { nowPlaying } : {}) });
+    writePrivateJson(path, {
+      version: 1, rooms: Object.fromEntries(rooms), ...(nowPlaying.length ? { nowPlaying } : {}),
+      ...(played.size ? { played: Object.fromEntries(played) } : {}),
+    });
   } catch (e) {
     log.warn(`Could not write ${path}: ${errText(e)}`);
   }

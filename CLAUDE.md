@@ -59,6 +59,8 @@ Exit codes: 0 clean stop; **78** = not set up / bad config / access token reject
 - Emits `dev.elementcall.musicbot.track_started` / `dev.elementcall.musicbot.track_finished` custom room events for the companion scrobbler bot when `bot.scrobbler_events` is on (default off; `queueEmit` drops them otherwise, and `emitLoop` lets queued chat replies go first since both share the send rate limit); `RoomPlayer.activePlay` tracks the in-flight play state (`startPlayTracking`); `emitTrackFinished` has a double-emit guard and computes played time without pauses (`playedSeconds`)
 - Those events go through one queue and one `emitLoop` task (in order, 120 s timeout per send), never inline under a playback lock: a slow or rate-limited send must not stall playback. Their type and content are read by the scrobbler: keep them as they are
 
+- `prev` / `jump` / `move` (`RoomPlayer.previous`/`jump`): `bot.played` is the per-room stack of tracks that stopped being current (max 50, kept on the bot so it outlives an idle player, saved as `played` beside the rooms in the state file; a failed track isn't pushed). `previous` sets `current` to null before advancing, so the replayed track isn't pushed or requeued; with queue loop it is taken out of the queue's end
+
 ### Coming back, saved state (`[worker] resume_when_back_minutes`, `src/playback_state.ts`)
 - Others in the call drop from >0 to 0: `RoomPlayer.autoPause` after ~3 s (`autoPaused`; only with `leave_when_alone`). A person's pause is never lifted by the bot
 - `leave({park: true})` keeps `RoomPlayer.parked` (position, not-yet-loaded sources, deadline). `bot.onSomeoneInCall` / `rejoinSaved` go back quietly (`max_calls` full = stay out); `join` by a person continues from the position even after the window

@@ -297,6 +297,38 @@ export class Actions {
     return removed ? ok(removed) : fail("no_track_at_position", { position: typeof which === "number" ? which : 0 });
   }
 
+  /** Move an upcoming track; numbers as `queue` shows them. */
+  async move(callRoom: string, from: number, to: number): Promise<ActionResult<{ track: Track; position: number }>> {
+    const player = this.bot.playerOf(callRoom);
+    const moved = await player.playbackLock.run(() => {
+      const queue = player.tracks.queue;
+      if (![from, to].every((n) => n >= 1 && n <= queue.length)) return null;
+      const [track] = queue.splice(from - 1, 1);
+      queue.splice(to - 1, 0, track as Track);
+      return track as Track;
+    });
+    this.bot.stateChanged();
+    return moved ? ok({ track: moved, position: to }) : fail("usage_move", { prefix: this.bot.prefix });
+  }
+
+  /** Play upcoming track `position` now; the others stay, in order. */
+  async jump(callRoom: string, position: number): Promise<ActionResult> {
+    const player = this.joined(callRoom, "jump");
+    if ("ok" in player) return player;
+    const found = await player.playbackLock.run(() => player.jump(position));
+    this.bot.stateChanged();
+    return found ? done : fail("no_track_at_position", { position });
+  }
+
+  /** Play the track that played before the current one. */
+  async prev(callRoom: string): Promise<ActionResult> {
+    const player = this.joined(callRoom, "prev");
+    if ("ok" in player) return player;
+    const found = await player.playbackLock.run(() => player.previous());
+    this.bot.stateChanged();
+    return found ? done : fail("nothing_before");
+  }
+
   /** Returns how many tracks are upcoming. */
   async shuffle(callRoom: string): Promise<ActionResult<{ count: number }>> {
     const player = this.bot.playerOf(callRoom);
@@ -505,6 +537,7 @@ export class Actions {
         // The track being replaced was stopped, not played to the end.
         player.emitTrackFinished("stopped");
         const prior = player.tracks.tracks();
+        if (player.tracks.current) this.bot.remember(player.roomId, player.tracks.current);
         player.cancelAutoAdvance();
         player.cancelPlaybackWait();
         await player.worker.stopPlayback(true);

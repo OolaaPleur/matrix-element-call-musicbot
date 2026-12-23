@@ -180,6 +180,10 @@
 # now_played = "Играло: {title}"
 # queue_page = "Страница {page} из {pages}"
 # queue_removed = "🗑 Убрано из очереди: {title}"
+# usage_move = "❌ Использование: {prefix} move <откуда> <куда> (номера из {prefix} queue)"
+# usage_jump = "❌ Использование: {prefix} jump <номер из {prefix} queue>"
+# moved = "↕️ Новая позиция {position}: {title}"
+# nothing_before = "ℹ️ До этого ничего не играло"
 # help = """
 # 🎵 Команды  (префикс: {prefix})
 #
@@ -197,6 +201,9 @@
 # {prefix} remove (rm) <n> — убрать трек n из очереди
 # {prefix} nowplaying (np) — что играет сейчас
 # {prefix} skip (s) — следующий трек
+# {prefix} prev (previous, back) — предыдущий трек
+# {prefix} jump <n> — сразу включить трек n из очереди
+# {prefix} move <откуда> <куда> — переставить трек в очереди
 # {prefix} pause (ps) — пауза; ещё раз — продолжить
 # {prefix} resume (rs) — продолжить после паузы
 # {prefix} stop (x) — остановить и очистить очередь

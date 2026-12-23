@@ -12,7 +12,7 @@ import { errText, makeLogger } from "./log.ts";
 import { GuardProxy } from "./netguard.ts";
 import type { MatrixPort, RawEvent, RoomEventMeta } from "./matrix.ts";
 import { codePointCompare, isDict, jsonAscii, pyFixed, pyRound, setOwn } from "./pycompat.ts";
-import { loadNowPlaying, loadState, saveState, type SavedRoom } from "./playback_state.ts";
+import { loadNowPlaying, loadPlayed, loadState, savedTrack, saveState, type SavedRoom } from "./playback_state.ts";
 import { RoomPlayer, now, type AudioSettings } from "./room_player.ts";
 import { SavedQueueStore } from "./saved_queues.ts";
 import { displayTitle, type Track } from "./track_meta.ts";
@@ -26,6 +26,8 @@ const PER_DEVICE_CALL_STATE_KEY_RE = /^_(@[^:]+:[^_]+)_/;
 export const CALL_MEMBER_TYPE = "org.matrix.msc3401.call.member";
 const SEARCH_RESULTS = 5;
 const QUEUE_PAGE = 10;
+const PLAYED_MAX = 50; // per room, for `prev`
+const PROGRESS_CELLS = 12;
 const SEARCH_RESULTS_TTL = 300;
 const EMIT_YIELD_MAX_MS = 15_000; // scrobbler events wait at most this long for chat replies
 const EMIT_SEND_TIMEOUT_MS = 120_000;
@@ -43,6 +45,7 @@ const COMMANDS = new Set([
   "help", "config", "defaults", "join", "leave", "play", "playnext", "search", "remove", "lang", "queue", "nowplaying",
   "diag", "audio", "normalize", "fadein", "volume", "history", "save", "queues", "deletequeue", "renamequeue", "load",
   "skip", "loop", "shuffle", "pause", "resume", "stop", "status", "seek", "clear", "radio", "soundcloud",
+  "prev", "jump", "move",
 ]);
 
 const ALIASES = new Map(Object.entries({
@@ -51,6 +54,7 @@ const ALIASES = new Map(Object.entries({
   v: "volume", hist: "history", s: "skip", lp: "loop", ps: "pause", unpause: "resume", rs: "resume", sh: "shuffle",
   random: "shuffle", rnd: "shuffle", x: "stop", st: "status", sv: "save", ld: "load", qs: "queues", dq: "deletequeue",
   rq: "renamequeue", cfg: "config", df: "defaults", sk: "seek", cl: "clear", sc: "soundcloud",
+  previous: "prev", back: "prev",
 }));
 
 interface OutboundMessage {
@@ -105,6 +109,14 @@ function sumKnownDurations(tracks: unknown[]): number | null {
 
 const parseIntArg = (raw: string): number | null => (/^\s*[+-]?\d+(_\d+)*\s*$/.test(raw) ? Number(raw.trim().replaceAll("_", "")) : null);
 
+/** `1:24 ▬▬▬▬🔘▬▬▬▬▬▬▬ 3:14`; only the elapsed time where there is no end. */
+export function progressLine(position: number, duration: number | null | undefined): string {
+  const elapsed = Math.floor(Math.max(0, duration ? Math.min(position, duration) : position));
+  if (!duration) return formatDuration(elapsed);
+  const at = Math.min(PROGRESS_CELLS - 1, Math.floor((elapsed / duration) * PROGRESS_CELLS));
+  return `${formatDuration(elapsed)} ${"▬".repeat(at)}🔘${"▬".repeat(PROGRESS_CELLS - 1 - at)} ${formatDuration(duration)}`;
+}
+
 /** `90`, `1:30`, `1:02:03` (absolute) or with a leading +/- (relative), in seconds. */
 export function parseSeek(raw: string): { seconds: number; relative: boolean } | null {
   const m = /^([+-])?(\d{1,7})((?::[0-5]?\d){0,2})$/.exec(raw.trim());
@@ -157,6 +169,8 @@ export class IntegratedBot {
   /** ffmpeg's way out for radio: public addresses only */
   readonly guard = new GuardProxy();
   readonly workerE2ee: boolean;
+  /** call room id -> the tracks that have played, newest last (for `prev`). Outlives an idle player. */
+  readonly played = new Map<string, Track[]>();
   /** call room id -> normalize/fade-in/volume set by commands */
   readonly roomAudio = new Map<string, AudioSettings>();
   /** call room id -> its player (queue, timers, call worker). Created on the first command for that room,
@@ -434,20 +448,24 @@ export class IntegratedBot {
       inCall ||= player.wantsCall;
       rooms.set(roomId, { ...state, controlRooms: [...this.controlRooms].filter(([, t]) => t === roomId).map(([r]) => r) });
     }
+    const played = this.config.RESUME_WHEN_BACK_MINUTES > 0 ? this.played : new Map<string, Track[]>();
     // Position and time alone are no change (they move all the time).
     const messages = this.panels.persisted();
-    const key = JSON.stringify([[...rooms].map(([id, s]) => [id, { ...s, position: 0, at: 0 }]), messages]);
+    const key = JSON.stringify([[...rooms].map(([id, s]) => [id, { ...s, position: 0, at: 0 }]), messages, [...played]]);
     if (key === this.stateKey && !(inCall && now() - this.stateWrittenAt >= STATE_SAVE_MS / 1000)) return;
-    if (!rooms.size && !messages.length && !this.stateKey) return; // nothing to save, nothing saved
+    if (!rooms.size && !messages.length && !played.size && !this.stateKey) return; // nothing to save, nothing saved
     this.stateKey = key;
     this.stateWrittenAt = now();
     this.savedRooms = rooms;
-    saveState(this.stateFile, rooms, messages);
+    saveState(this.stateFile, rooms, messages, played);
   }
 
   /** At start: take over the saved rooms. `rejoinSaved` follows once the call members are known. */
   restoreState(): void {
     if (this.config.RESUME_WHEN_BACK_MINUTES <= 0) return;
+    for (const [roomId, list] of loadPlayed(this.stateFile)) {
+      if (list.length) this.played.set(roomId, list.slice(-PLAYED_MAX));
+    }
     for (const [roomId, saved] of loadState(this.stateFile)) {
       const fresh = Date.now() - saved.at <= this.config.RESUME_WHEN_BACK_MINUTES * 60_000;
       const player = this.playerOf(roomId);
@@ -751,6 +769,14 @@ export class IntegratedBot {
     return lines.join("\n");
   }
 
+  /** `track` is no longer the room's current one: `prev` can go back to it. */
+  remember(roomId: string, track: Track): void {
+    let played = this.played.get(roomId);
+    if (!played) this.played.set(roomId, (played = []));
+    played.push(savedTrack(track));
+    if (played.length > PLAYED_MAX) played.shift();
+  }
+
   pushPlayHistory(roomId: string, track: Track): void {
     if (!roomId || typeof track.title !== "string" || !track.title) return;
     let h = this.playHistory.get(roomId);
@@ -979,12 +1005,36 @@ export class IntegratedBot {
         return this.sayPlayed(room, await this.actions.soundcloud(this.callRoomFor(room), args, this.notice(room)));
       case "queue":
         return this.showQueue(room);
+      case "move": {
+        const numbers = args.split(/\s+/).filter(Boolean).map(parseIntArg);
+        const [from, to] = numbers;
+        if (numbers.length !== 2 || from == null || to == null) return reply("usage_move", { prefix });
+        const moved = await this.actions.move(this.callRoomFor(room), from, to);
+        if (!moved.ok) return this.sayFailure(room, moved);
+        return reply("moved", { title: displayTitle(moved.data.track), position: moved.data.position });
+      }
+      case "jump": {
+        const position = parseIntArg(args);
+        if (position === null) return reply("usage_jump", { prefix });
+        const result = await this.actions.jump(this.callRoomFor(room), position);
+        if (!result.ok) this.sayFailure(room, result);
+        return;
+      }
+      case "prev": {
+        const result = await this.actions.prev(this.callRoomFor(room));
+        if (!result.ok) this.sayFailure(room, result);
+        return;
+      }
       case "nowplaying": {
         const player = this.player(room);
         if (!player.tracks.current) return reply("nothing_currently_playing");
         let line = formatTrackLine(`▶️ ${t("now_prefix")} `, player.tracks.current);
         if (player.tracks.loopMode) line += ` ${t("looping")}`;
         else if (player.tracks.loopQueue) line += ` ${t("looping_queue")}`;
+        if (player.currentTrackStartedAt !== null) {
+          const current = player.tracks.current;
+          line += `\n${progressLine(player.position(), current.radio ? null : current.duration)}`;
+        }
         const next = player.nextTrackTitle();
         if (next) line += `\n${t("up_next", { title: next })}`;
         this.sendMessage(room, line);
@@ -1363,7 +1413,7 @@ export class IntegratedBot {
     for (const player of this.players.values()) player.shutdown();
     await this.panels.shutdown();
     // What didn't get marked as played is done at the next start.
-    if (this.stateKey) saveState(this.stateFile, this.savedRooms, this.panels.persisted());
+    if (this.stateKey) saveState(this.stateFile, this.savedRooms, this.panels.persisted(), this.config.RESUME_WHEN_BACK_MINUTES > 0 ? this.played : undefined);
     if (this.emitter) {
       // Send what's still queued (e.g. the track_finished just above).
       if (!(await settledWithin(this.emits.join(), EMIT_DRAIN_MS))) log.warn(`Shutdown: ${this.emits.size} scrobbler event(s) not sent`);

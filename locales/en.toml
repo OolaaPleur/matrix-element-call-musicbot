@@ -166,6 +166,10 @@ soundcloud_fallback = "ℹ️ YouTube failed, using SoundCloud: {title}"
 now_played = "Played: {title}"
 queue_page = "Page {page} of {pages}"
 queue_removed = "🗑 Removed from the queue: {title}"
+usage_move = "❌ Usage: {prefix} move <from> <to> (numbers from {prefix} queue)"
+usage_jump = "❌ Usage: {prefix} jump <number from {prefix} queue>"
+moved = "↕️ Moved to position {position}: {title}"
+nothing_before = "ℹ️ Nothing was played before this"
 help = """
 🎵 Commands  (prefix: {prefix})
 
@@ -183,6 +187,9 @@ Playback
 {prefix} remove (rm) <n> - remove track n of the queue
 {prefix} nowplaying (np) - show current track
 {prefix} skip (s) - skip current track
+{prefix} prev (previous, back) - play the previous track
+{prefix} jump <n> - play track n of the queue now
+{prefix} move <from> <to> - move a track of the queue
 {prefix} pause (ps) - pause; again to resume
 {prefix} resume (rs) - resume after pause
 {prefix} stop (x) - stop playback and clear queue
