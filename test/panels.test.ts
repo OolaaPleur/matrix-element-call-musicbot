@@ -261,6 +261,7 @@ describe("buttons under `now playing`", () => {
     await r.cmd(A, "join");
     await r.cmd(A, "play one_600");
     await r.cmd(A, "play two_600");
+    r.bot.library.search = async () => [true, [{ title: "three", url: "https://example.invalid/three_600", duration: 60, channel: "" }]];
     await r.cmd(A, "search three");
     await r.cmd(A, "skip");
     await r.cmd(A, "stop");

@@ -11,6 +11,8 @@ Everything the bot keeps lives in `data/` (the `musicbot_data` volume with Docke
 | `cross_signing_keys.json` | Private cross-signing keys | New devices stay unsigned until you restore the keys (recovery key) or replace them; see [e2ee.md](e2ee.md#cross-signing-keys) |
 | `worker_device.json`, `worker_crypto_store.v8` | The call worker's device and its E2EE keys | No call audio E2EE until `create_worker_device.ts --replace` |
 | `saved_queues.json`, `room_languages.json` | Saved queues, per-room languages | Gone, nothing else breaks |
+| `playback_state.json` | Current track, position and queue per room, and "now playing" messages still to be marked as played | The bot forgets where it was |
+| `yt-dlp/` | Newer yt-dlp releases the bot downloaded | Downloaded again |
 
 `previous-account-<date>/` holds the old account's keys and devices after the setup switched the bot to another account, `previous-device-<date>/` the keys of a device that was logged out. Nothing reads them; delete them once the bot works.
 

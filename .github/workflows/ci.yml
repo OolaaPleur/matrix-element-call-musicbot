@@ -29,6 +29,10 @@ jobs:
           bun install --cwd call_worker --frozen-lockfile
           python3 call_worker/patches/apply-pr768.py
 
+      # several unit tests run the real ffmpeg on generated audio and pictures
+      - name: ffmpeg
+        run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
+
       - name: Type check
         run: npm run typecheck
 

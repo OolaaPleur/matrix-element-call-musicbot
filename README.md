@@ -18,7 +18,7 @@ Related projects:
 
 - [Features](#features)
 - [Install](#install)
-- [Upgrading from the Python version](#upgrading-from-the-python-version)
+- [Upgrading from the Python version](#upgrading-from-the-python-version) · [from 2.0](#upgrading-from-20)
 - [Commands](#commands)
 - [Configuration](#configuration)
 - [Companion Scrobbler Bot](#companion-scrobbler-bot)
@@ -32,7 +32,11 @@ Related projects:
 - Chat commands in Matrix rooms, messages in English or Russian (per room) or your own translation
 - Plays in Element Call: stereo, configurable Opus bitrate
 - YouTube links, search, playlists and channels; Spotify links looked up on YouTube
-- Queue with ETA, play-next, shuffle, loop, history and saved queues
+- SoundCloud search (also the stand-in when YouTube fails) and internet radio
+- Queue with ETA, play-next, seek, shuffle, track or queue loop, history and saved queues
+- Cover in the "now playing" message, and reactions under the bot's messages that work as buttons
+- Pauses when everyone leaves the call and comes back when someone joins, also after a restart
+- Keeps yt-dlp current by itself
 - Logarithmic volume, fade-in, normalization
 - Full Matrix E2EE with cross-signing; encrypted call audio, like Element Call's own
 - Optional track events for the companion Last.fm scrobbler
@@ -126,6 +130,18 @@ Updating and changing setup's answers work with the same commands as on Linux.
 - **Build the image yourself** (e.g. with your own changes): uncomment `build: .` in `docker-compose.yml` and run `docker compose up -d --build`. The build downloads the npm packages, the native crypto library and yt-dlp.
 - **Without Docker** (Linux): see [docs/install-raw.md](docs/install-raw.md), including a systemd unit.
 
+## Upgrading from 2.0
+
+Update as usual; nothing has to be changed. These are new and **on by default** (each can be turned off in `config/config.toml`, see [Configuration](#configuration)):
+
+- "now playing" carries the track's picture and turns into "Played: …" afterwards (`ui.cover = "none"`);
+- the bot puts reactions under some of its messages as buttons (`ui.reaction_buttons = false`);
+- an empty call pauses playback at once, and the bot comes back when someone joins within 30 minutes, also after a restart (`worker.resume_when_back_minutes = 0`);
+- it asks GitHub once a day for a newer yt-dlp and downloads it into `data/yt-dlp/` (`audio.ytdlp_auto_update = false`);
+- a text `play` that fails on YouTube tries SoundCloud (`audio.soundcloud_fallback = false`).
+
+With all five turned off the bot behaves as in 2.0, apart from the new commands and `loop off`, which now always turns looping off.
+
 ## Upgrading from the Python version
 
 Version 2 is a TypeScript rewrite (`@vector-im/matrix-bot-sdk` instead of `matrix-nio`; Node 24 runs the source directly, no build step). Same commands, same `config/config.toml`, same saved queues, room languages, audio cache and call worker device. The one thing that can't carry over is the bot's E2EE session: the Python version's keys (`data/crypto_store`) don't fit the new library, so the bot logs in as a **new device** of the same Matrix account.
@@ -188,6 +204,7 @@ The ones you need most:
 | `!m play <url or search>` | Play a link (YouTube, YouTube Music, Spotify) or the first search result; joins the call |
 | `!m search <query>` | List 5 results, then `!m play <n>` |
 | `!m queue` | Show the queue with ETA |
+| `!m radio <url>` · `!m sc <query>` | Internet radio; play from SoundCloud |
 | `!m skip` · `!m pause` · `!m stop` | Skip, pause/resume, stop and clear the queue |
 | `!m volume <0-200>` | Playback volume |
 | `!m leave` | Leave the call |
@@ -204,6 +221,8 @@ The ones you need most:
 - `!m play` (`p`) `<url-or-query>` — add track and auto-join call if needed
   - Spotify links (tracks, albums, playlists, artists; first 100 tracks, no podcasts) are looked up on YouTube by artist + title
 - `!m playnext` (`pn`, `next`) `<url-or-query>` — add a single track to the front of the queue
+- `!m soundcloud` (`sc`) `<query>` — play the first SoundCloud result that is available in full
+- `!m radio` `<url>` — play an internet radio stream (also `.pls` / `.m3u` / HLS) until `skip` or `stop`; queued like a track. Only public addresses are allowed
 - `!m search` (`sr`, `find`) `<query>` — list the top 5 YouTube results; then `!m play <n>` or `!m playnext <n>` (for 5 minutes)
 - `!m queue` (`q`) — show queue with ETA, and the playlist tracks not loaded yet
 - `!m remove` (`rm`) `<n>` — remove track n from the queue
@@ -211,7 +230,10 @@ The ones you need most:
 - `!m skip` (`s`) — skip current track
 - `!m pause` (`ps`) — pause; run it again (or `!m resume`, `rs`) to continue from the same spot
 - `!m stop` (`x`) — stop playback and clear queue
-- `!m loop` (`lp`) — toggle loop mode
+- `!m seek` (`sk`) `<time>` — jump to `1:30`, `90`, `1:02:03`, or by `+30` / `-30` seconds
+- `!m clear` (`cl`) — drop everything upcoming; the current track plays on
+- `!m loop` (`lp`) — toggle looping of the current track
+- `!m loop queue` / `!m loop off` — repeat the whole queue / stop looping
 - `!m shuffle` (`sh`, `random`) — shuffle the upcoming tracks (also the not-yet-downloaded rest of a playlist or saved queue)
 - `!m history` (`hist`) — show recent playback history
 
@@ -237,6 +259,19 @@ The ones you need most:
 
 </details>
 
+#### Buttons
+
+The bot reacts to some of its own messages; anybody in the room can click those reactions:
+
+| Message | Buttons |
+|---|---|
+| Now playing | ⏯️ pause/resume · ⏭️ skip · 🔁 loop this track |
+| Search results | 1️⃣–5️⃣ play that result (for 5 minutes) |
+| Queue (more than 10 tracks) | ◀️ ▶️ turn the page |
+| Added to the queue | ❌ remove that track |
+
+In encrypted rooms the picture and the messages are encrypted; reactions (the emoji) are not, as with Element's own.
+
 ## Configuration
 
 Every setting is listed with its default in [`config/config.example.toml`](config/config.example.toml) (`!m defaults` shows them too, `!m config` the active values). Restart the bot after a change. The ones you are most likely to touch (stereo, bitrate, proxy, search and streaming options are in the example config):
@@ -249,11 +284,16 @@ Every setting is listed with its default in [`config/config.example.toml`](confi
 | `bot.language` | `"en"` | Language of the bot's messages; `!m lang` overrides it per room (see [Languages](#languages)) |
 | `bot.scrobbler_events` | `false` | Track events for the [scrobbler bot](#companion-scrobbler-bot) |
 | `audio.volume_percent` | `100` | Start volume, 0–200 (logarithmic up to 100) |
+| `audio.ytdlp_auto_update` | `true` | Download newer yt-dlp releases into `data/yt-dlp/` (checked at start and daily, checksum verified) |
+| `audio.soundcloud_fallback` | `true` | A text `play` that fails on YouTube tries SoundCloud once |
+| `ui.cover` | `"large"` | Picture in "now playing": `large`, `small` or `none` |
+| `ui.reaction_buttons` | `true` | [Buttons](#buttons) under the bot's messages |
 | `audio.ytdlp_cookies_file` | unset | Cookies for yt-dlp when YouTube asks to sign in (see [Troubleshooting](#troubleshooting)) |
 | `logging.level` | `"INFO"` | `DEBUG` for troubleshooting; the `LOG_LEVEL` environment variable overrides it |
 | `worker.max_calls` | `1` | Calls the bot can be in at the same time, one per room |
-| `worker.leave_when_alone` | `true` | Leave a call nobody else is in (also when nobody came after `join`); the queue is kept for the next `join` |
+| `worker.leave_when_alone` | `true` | Leave a call nobody else is in (also when nobody came after `join`); the queue is kept |
 | `worker.leave_when_alone_seconds` | `60` | How long the call has to be empty first |
+| `worker.resume_when_back_minutes` | `30` | Pause as soon as the call is empty; after leaving, come back and continue when someone joins within this time (also after a restart or crash). A pause made by a person stays. `0` = off. Joins made only with MatrixRTC sticky events (`matrix2`) aren't noticed: use `join` |
 | `worker.e2ee` | `"auto"` | Call audio encryption: `auto` = on once the worker device exists, `true` = on and complain in the room if it can't be, `false` = off ([details](docs/e2ee.md#call-audio-e2ee)) |
 
 ### Languages
@@ -301,7 +341,7 @@ Verification adds the green shield: it confirms to you that this bot is really y
 
 ## Data and Backups
 
-Everything the bot keeps lives in `data/` (the `musicbot_data` volume with Docker): its login, E2EE keys (`bot-sdk/`), cross-signing keys, saved queues and room languages. Back it up while the bot is stopped; the crypto files can't be recreated without side effects. Downloaded tracks (`musicbot_cache`) can be left out. What each file is, and how to rotate the access token: [docs/data.md](docs/data.md).
+Everything the bot keeps lives in `data/` (the `musicbot_data` volume with Docker): its login, E2EE keys (`bot-sdk/`), cross-signing keys, saved queues, room languages and what each room is playing. Back it up while the bot is stopped; the crypto files can't be recreated without side effects. Downloaded tracks (`musicbot_cache`) can be left out. What each file is, and how to rotate the access token: [docs/data.md](docs/data.md).
 
 ## License
 
