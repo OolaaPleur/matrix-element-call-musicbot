@@ -208,7 +208,7 @@ describe("buttons under `now playing`", () => {
     const first = r.id(/Now playing: Artist - one/);
     assert.deepEqual(r.buttons(first), [PAUSE, SKIP, LOOP]);
     const p = r.player(A);
-    const reaction = await r.press(first, "⏯"); // without the variation selector
+    const reaction = await r.press(first, "⏸"); // without the variation selector
     assert.ok(p.pausedAt !== null);
     await r.unpress(reaction, "@mallory:x");
     assert.ok(p.pausedAt !== null, "someone else's redaction is no press");

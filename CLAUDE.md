@@ -67,7 +67,7 @@ Exit codes: 0 clean stop; **78** = not set up / bad config / access token reject
 ### Messages with covers and buttons (`src/panels.ts`, `src/cover.ts`)
 - `Panels.announce()` is the only way "now playing" is sent; `retireNowPlaying()` the only way it ends (edit to "Played: …", bot's reactions redacted). The same `Track` object again (loop round, resync) keeps its message: call `retireNowPlaying` on every other way a track can end
 - Button reactions go through their own queue after all texts; a 429 there waits without holding up anything. The registry (event id → message) is in memory and bounded; after a restart old buttons do nothing
-- A press runs the same code as the typed command (`bot.pressButton`). For ⏯️ 🔁 ◀️ ▶️ a redaction of the reaction is a press too
+- A press runs the same code as the typed command (`bot.pressButton`). For ⏸️ 🔁 ◀️ ▶️ a redaction of the reaction is a press too
 - Cover: yt-dlp `thumbnail`, fetched through the address check (through `audio.proxy` if set), ffmpeg to JPEG; not ready in 5 s = text message. `MatrixPort.uploadImage` encrypts in encrypted rooms
 
 ### Radio, SoundCloud, address check (`src/radio.ts`, `src/netguard.ts`)

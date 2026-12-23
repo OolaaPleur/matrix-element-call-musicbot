@@ -15,7 +15,7 @@ export const tunables = {
   drainMs: 3000, // at shutdown, for marking the messages as played
 };
 
-export const PAUSE = "⏯️", SKIP = "⏭️", LOOP = "🔁", PREVIOUS = "◀️", NEXT = "▶️", REMOVE = "❌";
+export const PAUSE = "⏸️", SKIP = "⏭️", LOOP = "🔁", PREVIOUS = "◀️", NEXT = "▶️", REMOVE = "❌";
 export const DIGITS = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣"];
 /** Clients add or leave out the emoji variation selector. */
 export const plainEmoji = (key: string): string => key.replaceAll("\ufe0f", "");

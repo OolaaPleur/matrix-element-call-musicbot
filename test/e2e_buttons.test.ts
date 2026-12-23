@@ -64,12 +64,12 @@ async function checkRoom(room: string, encrypted: boolean): Promise<void> {
   }
   assert.deepEqual(jpegSize(image), [640, 360]);
   assert.deepEqual(c.info, { w: 640, h: 360, size: image.length, mimetype: "image/jpeg" });
-  assert.deepEqual(buttons.map((b) => relation(b).key), ["⏯️", "⏭️", "🔁"]);
+  assert.deepEqual(buttons.map((b) => relation(b).key), ["⏸️", "⏭️", "🔁"]);
 
-  // ⏯ (encrypted or not), taken back to resume, then ⏭
+  // ⏸ (encrypted or not), taken back to resume, then ⏭
   for (const sealed of encrypted ? [true, false] : [false]) {
     let n = bodies(room).length;
-    const pause = await press(room, message.event_id, "⏯️", sealed);
+    const pause = await press(room, message.event_id, "⏸️", sealed);
     await reply(room, n, /Paused/);
     n = bodies(room).length;
     await aliceU.client.redactEvent(room, pause);

@@ -265,7 +265,7 @@ The bot reacts to some of its own messages; anybody in the room can click those 
 
 | Message | Buttons |
 |---|---|
-| Now playing | ⏯️ pause/resume · ⏭️ skip · 🔁 loop this track |
+| Now playing | ⏸️ pause/resume · ⏭️ skip · 🔁 loop this track |
 | Search results | 1️⃣–5️⃣ play that result (for 5 minutes) |
 | Queue (more than 10 tracks) | ◀️ ▶️ turn the page |
 | Added to the queue | ❌ remove that track |
