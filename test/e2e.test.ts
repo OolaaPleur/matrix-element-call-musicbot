@@ -57,6 +57,12 @@ describe("musicbot end to end", () => {
     const p = runProc("node", ["src/main.ts"], env(), ROOT);
     assert.equal(await p.exited, 78, p.text());
     assert.match(p.text(), /node src\/setup\.ts/);
+    // with a Python bot's login next to it: an upgrade, and the message says so
+    const old = mk("mb-old");
+    writeFileSync(join(old, "credentials.json"), JSON.stringify({ access_token: "syt_old" }));
+    const up = runProc("node", ["src/main.ts"], { ...env(), BOT_IN_DOCKER: "1", MUSICBOT_DATA_DIR: old }, ROOT);
+    assert.equal(await up.exited, 78, up.text());
+    assert.match(up.text(), /version 1 \(Python\)[\s\S]*docker compose run --rm -it musicbot node src\/setup\.ts/);
   });
 
   it("starts, creates the cross-signing keys of a fresh account and signs its device", async () => {

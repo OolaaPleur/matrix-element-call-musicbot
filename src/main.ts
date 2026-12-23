@@ -1,4 +1,6 @@
 // matrix-element-call-musicbot: plays music into Element Call, controlled by chat commands.
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { IntegratedBot } from "./bot.ts";
 import { ConfigError, DATA_DIR, ROOT, SDK_DIR, fromRoot, loadConfig, requireLogin } from "./config.ts";
 import { ensureCrossSigning } from "./cross_signing.ts";
@@ -36,12 +38,32 @@ process.on("uncaughtException", (e) => {
 });
 process.on("unhandledRejection", (e) => log.error(`unhandled rejection: ${errText(e)}`));
 
+/** Why the bot can't start without a login, and what to type. After an upgrade from the Python version it says so. */
+function noLoginMessage(): string {
+  const docker = Boolean(process.env["BOT_IN_DOCKER"]);
+  const setup = docker ? "docker compose run --rm -it musicbot node src/setup.ts" : "node src/setup.ts";
+  let python = existsSync(join(DATA_DIR, "crypto_store"));
+  try {
+    python ||= typeof JSON.parse(readFileSync(join(DATA_DIR, "credentials.json"), "utf8")).access_token === "string";
+  } catch { /* no such file: a new install */ }
+  if (!python) return `No login at ${credentialsPath(SDK_DIR)}. Run the setup first: ${setup} (see the README).`;
+  return [
+    "This is version 2 of the bot, and its data is from version 1 (Python).",
+    "Nothing is lost: settings, saved queues and the audio cache are kept.",
+    "Run the setup first, once (it asks for the bot's password):",
+    "",
+    ...(docker ? ["  docker compose down", `  ${setup}`, "  docker compose up -d"] : ["  (stop the bot)", `  ${setup}`, "  (start the bot)"]),
+    "",
+    "Details, and how to stay on version 1: README, \"Upgrading from the Python version\".",
+  ].join("\n");
+}
+
 async function main(): Promise<void> {
   let config;
   try {
     config = loadConfig();
     if (!credentialsExist(SDK_DIR)) {
-      throw new ConfigError(`No login at ${credentialsPath(SDK_DIR)}. Run the setup first: ${process.env["BOT_IN_DOCKER"] ? "docker compose run --rm -it musicbot node src/setup.ts" : "node src/setup.ts"} (see "Upgrading from the Python version" in the README if you ran the Python bot before).`);
+      throw new ConfigError(noLoginMessage());
     }
     requireLogin(config);
   } catch (e) {
