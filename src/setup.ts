@@ -315,7 +315,7 @@ export async function main(): Promise<void> {
   if (wasPython || pythonDevice) { // (data/device_id is the Python bot's: also after an interrupted run)
     console.log(`\nThe Python version's device${pythonDevice ? ` (${pythonDevice})` : ""} is still logged in, and its login and crypto store are untouched.`);
     console.log("Once this version works, remove it: Element > Settings > Sessions > the old musicbot session > Sign out.");
-    console.log("The call worker keeps its device. To go back to Python: see the README, Upgrading from the Python version.");
+    console.log("The call worker keeps its device. To go back to Python: see docs/upgrading.md.");
   }
 }
 

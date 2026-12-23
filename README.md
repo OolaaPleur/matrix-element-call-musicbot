@@ -6,7 +6,7 @@ Discord-style music bot for Matrix: chat commands (`!m play`, `!m queue`, `!m sk
   <img src="assets/play.gif" width="860"/>
 </p>
 
-Originally based on [SultanAlburaq/matrix-element-call-musicbot](https://github.com/SultanAlburaq/matrix-element-call-musicbot); this version adds room and call audio E2EE, cross-signing, search, translations, scrobbler events, an updated call worker and more.
+Originally based on [SultanAlburaq/matrix-element-call-musicbot](https://github.com/SultanAlburaq/matrix-element-call-musicbot); this version is rewritten in TypeScript and adds a web player, your own music files, internet radio and SoundCloud, buttons under the bot's messages, room and call audio E2EE, search, translations, scrobbler events and more.
 
 Related projects:
 - [matrix-element-call-scrobbler](https://github.com/OolaaPleur/matrix-element-call-scrobbler) — scrobbles what this bot plays to Last.fm for everyone in the call
@@ -25,7 +25,7 @@ Related projects:
 - [Companion Scrobbler Bot](#companion-scrobbler-bot)
 - [Troubleshooting](#troubleshooting)
 - [Data and Backups](#data-and-backups)
-- More in `docs/`: [upgrading](docs/upgrading.md) · [encryption details](docs/e2ee.md) · [running without Docker](docs/install-raw.md) · [data and token rotation](docs/data.md)
+- More in `docs/`: [installing on Windows](docs/install-windows.md) · [upgrading](docs/upgrading.md) · [setting up the web player](docs/web-player.md) · [encryption details](docs/e2ee.md) · [running without Docker](docs/install-raw.md) · [data and token rotation](docs/data.md)
 
 ## Features
 
@@ -47,7 +47,7 @@ Each room has its own queue, volume and history. The bot can be in several rooms
 
 ## Install
 
-You need a Matrix account for the bot, Git and Docker with Compose v2 (`docker compose version` must work; on Windows see [Prerequisites on Windows](#prerequisites-on-windows)). The bot runs from the prebuilt image `ghcr.io/oolaapleur/matrix-element-call-musicbot`; the clone only provides `docker-compose.yml` and the example config.
+You need a Matrix account for the bot, Git and Docker with Compose v2 (`docker compose version` must work; on Windows see [Installing on Windows](docs/install-windows.md)). The bot runs from the prebuilt image `ghcr.io/oolaapleur/matrix-element-call-musicbot`; the clone only provides `docker-compose.yml` and the example config.
 
 `src/setup.ts` asks for the bot's user ID and password and for your own user ID (the bot joins rooms you invite it to; Enter to skip). It logs the bot in (the login is kept in the data volume, the config holds no secrets), restores the cross-signing keys with the account's recovery key ([details](docs/e2ee.md#cross-signing-keys)) and creates the call worker's device for encrypted call audio. Run it again if a step failed: done steps are skipped.
 
@@ -92,45 +92,9 @@ docker compose run --rm musicbot node src/setup.ts
 docker compose up -d
 ```
 
-### Windows (PowerShell)
-
-Linux is the recommended host for the bot (a server, VPS or home machine that runs 24/7); use Windows only if you have no Linux machine. Tested on Windows 11 Home with Docker Desktop (WSL 2) and Windows PowerShell 5.1.
-
-Don't join the call from the same Windows PC the bot runs on: listening there can cause short audio stutters. Listen from another device.
-
-#### Prerequisites on Windows
-
-In a normal (not administrator) PowerShell; each installer asks for administrator rights itself:
-
-```powershell
-winget install --id Git.Git -e
-wsl --install --no-distribution
-winget install --id Docker.DockerDesktop -e
-```
-
-Then **reboot**. `--no-distribution` installs only the WSL 2 platform that Docker Desktop needs, no Linux distribution; you never have to open WSL yourself. If Docker Desktop says *Virtual Machine Platform is not enabled* right after the install, you skipped the reboot.
-
-Start Docker Desktop and wait for **Engine running**, then open a **new** PowerShell window, so `git` and `docker` are found. Docker Desktop has to run whenever the bot runs: enable Settings → General → *Start Docker Desktop when you sign in to your computer*.
-
-#### Install
-
-```powershell
-git clone https://github.com/OolaaPleur/matrix-element-call-musicbot
-Set-Location .\matrix-element-call-musicbot
-
-Copy-Item .\config\config.example.toml .\config\config.toml
-notepad .\config\config.toml     # settings (optional, the defaults work)
-                                 # e.g. [bot] scrobbler_events = true for the companion scrobbler
-
-docker compose run --rm musicbot node src/setup.ts
-docker compose up -d
-docker compose logs -f
-```
-
-Updating and changing setup's answers work with the same commands as on Linux.
-
 ### Other ways
 
+- **Windows** (Docker Desktop): see [docs/install-windows.md](docs/install-windows.md).
 - **Build the image yourself** (e.g. with your own changes): uncomment `build: .` in `docker-compose.yml` and run `docker compose up -d --build`. The build downloads the npm packages, the native crypto library and yt-dlp.
 - **Without Docker** (Linux): see [docs/install-raw.md](docs/install-raw.md), including a systemd unit.
 
@@ -151,6 +115,10 @@ A folder adds all its tracks, subfolders included, in album order (disc, track n
 
 ## Web player
 
+<p align="center">
+  <img src="assets/web-player.png" width="860" alt="The web player: the track that plays, your music and the queue"/>
+</p>
+
 An optional page to control the music of a call from a browser, on a desktop or a phone: search and links, the queue with drag and drop, your own music, saved queues, history, cover, position and volume. The page plays no sound itself; the music stays in the call. It is **off by default**.
 
 In `config/config.toml`:
@@ -158,76 +126,14 @@ In `config/config.toml`:
 ```toml
 [web]
 enabled = true
-public_url = "https://music.example.org"   # the address people will open
+public_url = "https://music.example.org"   # the address people open
 ```
 
 When the bot joins a call it posts one message with a link to that call's page. `!m web` shows the link again, `!m web new` replaces it. A link stops working after `link_hours` (24), when somebody sends the bot away (`leave`, also from the page), or when the bot left an empty call and nobody came back within `resume_when_back_minutes`. Each call room has its own link, which gives access to that room only.
 
 > **Whoever has the link controls the music in that room until the link expires**: there are no accounts or passwords. Everybody in the room sees the message, and can pass it on. With `uploads = true` they can also put files on your machine (into the bot's `data/uploads/`, up to `upload_total_mb`). Use HTTPS, and give the link only to people you would let touch the music.
 
-The bot speaks plain HTTP and listens on `127.0.0.1:8095` only. To reach it from elsewhere, put a web server with a certificate in front, or use Tailscale, or open it to your home network only; all three are below. `public_url` only tells the bot which address to write into the link, it doesn't open anything by itself.
-
-**With Docker** set `listen = "0.0.0.0"` (inside the container) and uncomment the `ports` lines in `docker-compose.yml`, which publish it on the machine's own `127.0.0.1` only. **Without Docker** leave `listen` as it is.
-
-### Your own domain
-
-[Caddy](https://caddyserver.com) (gets the certificate by itself):
-
-```
-music.example.org {
-    reverse_proxy 127.0.0.1:8095 {
-        flush_interval -1
-    }
-}
-```
-
-nginx, inside the `server { listen 443 ssl; … }` block of your site:
-
-```nginx
-location / {
-    proxy_pass http://127.0.0.1:8095;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    client_max_body_size 100m;        # as large as web.upload_max_mb
-    proxy_request_buffering off;
-}
-location /api/events {
-    proxy_pass http://127.0.0.1:8095;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_buffering off;              # the page's live updates
-    proxy_read_timeout 1h;
-}
-```
-
-The page also works under a path (`public_url = "https://example.org/music"`) if the web server strips it (Caddy `handle_path /music/*`, nginx `location /music/ { proxy_pass http://127.0.0.1:8095/; }`, and the same for `/music/api/events`). The token is in the part of the link after `#`, which browsers don't send, so it doesn't show up in the web server's logs.
-
-### Tailscale
-
-No domain, certificate or web server needed. On the machine the bot runs on:
-
-```bash
-tailscale serve --bg --https=10000 http://127.0.0.1:8095
-```
-
-```toml
-public_url = "https://<machine>.<tailnet>.ts.net:10000"   # `tailscale serve status` shows it
-```
-
-Only devices in your tailnet can open the page then. For friends without Tailscale, `tailscale funnel --bg --https=10000 http://127.0.0.1:8095` opens the same address to the whole internet. Funnel works on ports 443, 8443 and 10000 only. `tailscale serve --https=10000 off` closes it again.
-
-### Home network only
-
-No HTTPS: the link, and with it the control of the music, can be read by others on that network. Don't forward this port to the internet.
-
-```toml
-listen = "0.0.0.0"
-public_url = "http://192.168.1.50:8095"   # the address of the bot's machine
-```
-
-With Docker, publish the port as `"8095:8095"` instead of `"127.0.0.1:8095:8095"`. A firewall on the machine has to let port 8095 in.
-
-### Uploads
-
-Uploads (`uploads = true`) take the audio formats of [your own music](#your-own-music), are checked with ffprobe, never overwrite anything, and appear in the library as the folder "Uploads", in the chat too. The page can't delete them: remove files from `data/uploads/` yourself (with Docker: in the `musicbot_data` volume).
+`public_url` alone doesn't open anything: the page also has to be reachable there, through your own domain, Tailscale or just your home network. How to set up each: [docs/web-player.md](docs/web-player.md).
 
 ## Commands
 
@@ -325,38 +231,22 @@ Buttons under older messages stay visible but do nothing. In encrypted rooms the
 
 ## Configuration
 
-Every setting is listed with its default in [`config/config.example.toml`](config/config.example.toml) (`!m defaults` shows them too, `!m config` the active values). Restart the bot after a change. The ones you are most likely to touch (stereo, bitrate, proxy, search and streaming options are in the example config):
+Every setting is listed with its default in [`config/config.example.toml`](config/config.example.toml) (`!m defaults` shows them too, `!m config` the active values). Restart the bot after a change. The ones you are most likely to touch:
 
 | Setting | Default | What it does |
 |---|---|---|
 | `bot.command_prefix` | `"!m"` | Command prefix, e.g. `"!music"` or `"!dj"` |
 | `bot.auto_accept_invites_from` | the users from setup | Users whose room invites the bot accepts, e.g. `["@you:matrix.org", "@friend:matrix.org"]`; replaces the ones from setup (or change them by running setup again) |
-| `bot.auto_accept_invites` | `false` | Accept invites from anyone (only when `auto_accept_invites_from` is empty) |
 | `bot.language` | `"en"` | Language of the bot's messages; `!m lang` overrides it per room (see [Languages](#languages)) |
 | `bot.scrobbler_events` | `false` | Track events for the [scrobbler bot](#companion-scrobbler-bot) |
 | `audio.volume_percent` | `100` | Start volume, 0–200 (logarithmic up to 100) |
-| `audio.ytdlp_auto_update` | `true` | Download newer yt-dlp releases into `data/yt-dlp/` (checked at start and daily, checksum verified) |
-| `audio.soundcloud_fallback` | `true` | A text `play` that fails on YouTube tries SoundCloud once |
-| `library.enabled` | `true` | [Your own music](#your-own-music) (env `LIBRARY_ENABLED`) |
-| `library.music_dir` | `"music"` | The folder with it; relative to the bot's folder (env `MUSIC_DIR`) |
+| `library.music_dir` | `"music"` | The folder with [your own music](#your-own-music); relative to the bot's folder (env `MUSIC_DIR`) |
 | `web.enabled` | `false` | The [web player](#web-player) (env `WEB_ENABLED`) |
-| `web.listen` | `"127.0.0.1"` | Address it listens on (env `WEB_LISTEN`) |
-| `web.port` | `8095` | Port (env `WEB_PORT`) |
-| `web.public_url` | `""` | The address people open, put into the links; without it none are given out (env `WEB_PUBLIC_URL`) |
-| `web.link_hours` | `24` | How long a link works at most (env `WEB_LINK_HOURS`) |
-| `web.announce_link` | `true` | Post the link when the bot joins a call (env `WEB_ANNOUNCE_LINK`) |
-| `web.uploads` | `false` | Let the page add files to the bot's library (env `WEB_UPLOADS`) |
-| `web.upload_max_mb` | `100` | Largest upload (env `WEB_UPLOAD_MAX_MB`) |
-| `web.upload_total_mb` | `2000` | All uploads together (env `WEB_UPLOAD_TOTAL_MB`) |
 | `ui.cover` | `"large"` | Picture in "now playing": `large`, `small` or `none` |
-| `ui.reaction_buttons` | `true` | [Buttons](#buttons) under the bot's messages |
 | `audio.ytdlp_cookies_file` | unset | Cookies for yt-dlp when YouTube asks to sign in (see [Troubleshooting](#troubleshooting)) |
-| `logging.level` | `"INFO"` | `DEBUG` for troubleshooting; the `LOG_LEVEL` environment variable overrides it |
 | `worker.max_calls` | `1` | Calls the bot can be in at the same time, one per room |
 | `worker.leave_when_alone` | `true` | Leave a call nobody else is in (also when nobody came after `join`); the queue is kept |
-| `worker.leave_when_alone_seconds` | `60` | How long the call has to be empty first |
 | `worker.resume_when_back_minutes` | `30` | Pause as soon as the call is empty; after leaving, come back and continue when someone joins within this time (also after a restart or crash). A pause made by a person stays. `0` = off. Joins made only with MatrixRTC sticky events (`matrix2`) aren't noticed: use `join` |
-| `worker.e2ee` | `"auto"` | Call audio encryption: `auto` = on once the worker device exists, `true` = on and complain in the room if it can't be, `false` = off ([details](docs/e2ee.md#call-audio-e2ee)) |
 
 ### Languages
 
