@@ -456,12 +456,13 @@ export class WebPlayer {
   }
 
   private who(req: IncomingMessage): Who {
+    // A right token always gets in: behind a proxy everybody may have the same address.
+    const who = this.links.authorize(req);
+    if (who) return who;
     const address = this.address(req);
     const seen = this.wrong.get(address);
     if (seen && Date.now() - seen.since > tunables.wrongTokenWindowMs) this.wrong.delete(address);
     else if (seen && seen.count >= tunables.wrongTokens) throw new Refused(429, "web_err_busy");
-    const who = this.links.authorize(req);
-    if (who) return who;
     if (req.headers.authorization !== undefined) {
       const entry = this.wrong.get(address) ?? { count: 0, since: Date.now() };
       entry.count++;

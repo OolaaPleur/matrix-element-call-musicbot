@@ -170,7 +170,8 @@ describe("who gets in", () => {
     const forwarded = (who: string) => ({ "X-Forwarded-For": `203.0.113.9, ${who}` });
     for (let i = 0; i < 20; i++) assert.equal((await get(r, "x".repeat(43), "/api/state", forwarded("198.51.100.1"))).status, 401);
     assert.equal((await get(r, "x".repeat(43), "/api/state", forwarded("198.51.100.1"))).status, 429);
-    assert.equal((await get(r, token, "/api/state", forwarded("198.51.100.1"))).status, 429);
+    // the right link still works from there: behind a proxy that hides addresses, everybody has the same one
+    assert.equal((await get(r, token, "/api/state", forwarded("198.51.100.1"))).status, 200);
     // another visitor behind the same proxy, and the proxy itself, are not affected
     assert.equal((await get(r, token, "/api/state", forwarded("198.51.100.2"))).status, 200);
     assert.equal((await get(r, token)).status, 200);
