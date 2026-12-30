@@ -9,7 +9,7 @@ Runtime Specifications
 Bot dependency installation
 
 - `npm ci` (with npm `ignore-scripts=true`, also `npm rebuild @matrix-org/matrix-sdk-crypto-nodejs --ignore-scripts=false`)
-- `@vector-im/matrix-bot-sdk` 0.12.0, `@matrix-org/matrix-sdk-crypto-nodejs` 0.7.0 (exact versions in `package-lock.json`)
+- `@vector-im/matrix-bot-sdk` 0.12.1, `@matrix-org/matrix-sdk-crypto-nodejs` 0.8.0 (exact versions in `package-lock.json`)
 
 Node worker dependency installation
 

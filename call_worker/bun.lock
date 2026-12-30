@@ -5,9 +5,9 @@
     "": {
       "name": "musicbot-call-worker",
       "dependencies": {
-        "@livekit/rtc-node": "^1.2.2",
-        "fake-indexeddb": "6.2.8",
-        "matrix-js-sdk": "^45.1.0",
+        "@livekit/rtc-node": "^1.2.4",
+        "fake-indexeddb": "6.2.9",
+        "matrix-js-sdk": "^45.4.0",
       },
     },
   },
@@ -20,23 +20,23 @@
 
     "@livekit/mutex": ["@livekit/mutex@1.1.1", "", {}, "sha512-EsshAucklmpuUAfkABPxJNhzj9v2sG7JuzFDL4ML1oJQSV14sqrpTYnsaOudMAw9yOaW53NU3QQTlUQoRs4czw=="],
 
-    "@livekit/rtc-ffi-bindings": ["@livekit/rtc-ffi-bindings@0.13.2", "", { "dependencies": { "@bufbuild/protobuf": "^1.10.1" }, "optionalDependencies": { "@livekit/rtc-ffi-bindings-darwin-arm64": "0.13.2", "@livekit/rtc-ffi-bindings-darwin-x64": "0.13.2", "@livekit/rtc-ffi-bindings-linux-arm64-gnu": "0.13.2", "@livekit/rtc-ffi-bindings-linux-x64-gnu": "0.13.2", "@livekit/rtc-ffi-bindings-win32-x64-msvc": "0.13.2" } }, "sha512-0JrZABVvpQt/PcCR51udLxm0JAPF3jt8ncQOBu/H8qlNTLAqW00qTVhYp7hrtJ7REd7MKxIkgv+zThLQVpXXzQ=="],
+    "@livekit/rtc-ffi-bindings": ["@livekit/rtc-ffi-bindings@0.18.0", "", { "dependencies": { "@bufbuild/protobuf": "^1.10.1" }, "optionalDependencies": { "@livekit/rtc-ffi-bindings-darwin-arm64": "0.18.0", "@livekit/rtc-ffi-bindings-darwin-x64": "0.18.0", "@livekit/rtc-ffi-bindings-linux-arm64-gnu": "0.18.0", "@livekit/rtc-ffi-bindings-linux-x64-gnu": "0.18.0", "@livekit/rtc-ffi-bindings-win32-x64-msvc": "0.18.0" } }, "sha512-p2CeH/TeUOQif10Yqqo8YbP+W+2r4qPy3pFl0jn92Bv9hG+CT8R97+ZkHtLbX3TxVmOi3FdYC59nur5aqzuN6A=="],
 
-    "@livekit/rtc-ffi-bindings-darwin-arm64": ["@livekit/rtc-ffi-bindings-darwin-arm64@0.13.2", "", { "os": "darwin", "cpu": "arm64" }, "sha512-XPdp00ZHM5kiCRdKNxGer5eDrlq1KO4ck7CAisX+fWENUxTXzMhOPzbIxfjH28fMVw24Ajs8ViMJwvIUIKuBQA=="],
+    "@livekit/rtc-ffi-bindings-darwin-arm64": ["@livekit/rtc-ffi-bindings-darwin-arm64@0.18.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-uqbCUz71ZjQNRdMwytKVPLZCDenTdl2FcWHarah7Qo9/S2smQQgTR9VRzOdk/TA/SD8uGsHb9d6lvjhEyFa0Og=="],
 
-    "@livekit/rtc-ffi-bindings-darwin-x64": ["@livekit/rtc-ffi-bindings-darwin-x64@0.13.2", "", { "os": "darwin", "cpu": "x64" }, "sha512-36R0qqV7JeECWPp68uJtHy46gPfDl+xlGabnUiSz2sSutmrjtNK0bTpzX2OgoP7HPqMDep0bBySTnkv/8RCPtg=="],
+    "@livekit/rtc-ffi-bindings-darwin-x64": ["@livekit/rtc-ffi-bindings-darwin-x64@0.18.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-35zCfnOK5AxVt0QUiOmL+3C+J7boQas2WN3F8rQA7LbpYI57QgFWpfHImyeRe7rH7NQq6psYSlOzdfEkbt92Iw=="],
 
-    "@livekit/rtc-ffi-bindings-linux-arm64-gnu": ["@livekit/rtc-ffi-bindings-linux-arm64-gnu@0.13.2", "", { "os": "linux", "cpu": "arm64" }, "sha512-flYJL65NG+o1tNisPXY3Mhx0+fGb7DlBgvTaMzwYsc+KHhefEUgIRSSo78JEF/IM1MQVEneLQsGPqXuqEMC3aA=="],
+    "@livekit/rtc-ffi-bindings-linux-arm64-gnu": ["@livekit/rtc-ffi-bindings-linux-arm64-gnu@0.18.0", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-I0/PxdXp0sEM5+ophvYebjaRnBeJvZNUhkA2EhS4fq+s8EY8rrtYGDYgEVYJp1u0oPRxJcA2DinuMhsvHbrvlQ=="],
 
-    "@livekit/rtc-ffi-bindings-linux-x64-gnu": ["@livekit/rtc-ffi-bindings-linux-x64-gnu@0.13.2", "", { "os": "linux", "cpu": "x64" }, "sha512-acxG8CXMCN4Dgx+nl/1n4CP2G1c8YgmYBs2cA/BpUwYUXsCf9nlnJKRa1i/PIQlTFshdnbgq31RJtz4b3cdGNA=="],
+    "@livekit/rtc-ffi-bindings-linux-x64-gnu": ["@livekit/rtc-ffi-bindings-linux-x64-gnu@0.18.0", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-nNW1uTKhscU0bMQwmaw5igOeqPeKKYrFo02riHG2782pEBAJcfVR1z2YR1qHPq6PTUCigramP/iArSmr3NMiXg=="],
 
-    "@livekit/rtc-ffi-bindings-win32-x64-msvc": ["@livekit/rtc-ffi-bindings-win32-x64-msvc@0.13.2", "", { "os": "win32", "cpu": "x64" }, "sha512-ho3Q6T5kdvaXEVMvvLl+RmuStlDXzwqg3rY7hm95eZXeRwSCAmkfRz+cHuUDzztCiYNAey4zI1jPkHSRK5lTGg=="],
+    "@livekit/rtc-ffi-bindings-win32-x64-msvc": ["@livekit/rtc-ffi-bindings-win32-x64-msvc@0.18.0", "", { "os": "win32", "cpu": "x64" }, "sha512-kpVl6IOmlXMm4Ya49pu2YEUVs2gtp3HN2Mu43qYylcLOnP3BgoEipDexoy83lnXY3JAbKRCz0nfg3F5C4hp8Kg=="],
 
-    "@livekit/rtc-node": ["@livekit/rtc-node@1.2.2", "", { "dependencies": { "@datastructures-js/deque": "1.0.8", "@livekit/mutex": "^1.0.0", "@livekit/rtc-ffi-bindings": "0.13.2", "@livekit/typed-emitter": "^3.0.0", "pino": "^9.0.0", "pino-pretty": "^13.2.0" } }, "sha512-OiSB0d+2xuYarQktFVbVUA0BnhgALEf2Qg52EwNriMGDbua/1Pmw4793+FuN+zTXG0b7ntGFHdy1rRqu0+GHqA=="],
+    "@livekit/rtc-node": ["@livekit/rtc-node@1.2.4", "", { "dependencies": { "@datastructures-js/deque": "1.0.8", "@livekit/mutex": "^1.0.0", "@livekit/rtc-ffi-bindings": "0.18.0", "@livekit/typed-emitter": "^3.0.0", "pino": "^9.0.0", "pino-pretty": "^13.2.0" } }, "sha512-ZbiajLstDz6nz2h1baaqqFAvfc58T37tto8CnmjQtXU1xRcFmtqKRkLe+4KbXDQ/L7vY4nwpheTSIanyuo3bCQ=="],
 
     "@livekit/typed-emitter": ["@livekit/typed-emitter@3.0.0", "", {}, "sha512-9bl0k4MgBPZu3Qu3R3xy12rmbW17e3bE9yf4YY85gJIQ3ezLEj/uzpKHWBsLaDoL5Mozz8QCgggwIBudYQWeQg=="],
 
-    "@matrix-org/matrix-sdk-crypto-wasm": ["@matrix-org/matrix-sdk-crypto-wasm@18.9.2", "", {}, "sha512-GHeuSeb5Fj6Wg2+NE/WoLJJs9U3nOzttO+2sj7lOaS5gNBpGIksc48N/Q/kK/Z+Lxh7YMhopB7M8b6HyASXnGQ=="],
+    "@matrix-org/matrix-sdk-crypto-wasm": ["@matrix-org/matrix-sdk-crypto-wasm@19.3.1", "", {}, "sha512-642AbUqe8QNccsorXyrylCKIRKQaN70KTEO8Gtgs787Y4ESu40bYNwld6JwTy/yHXEO/b1ErFbziz7naoJ5d3g=="],
 
     "@pinojs/redact": ["@pinojs/redact@0.4.0", "", {}, "sha512-k2ENnmBugE/rzQfEcdWHcCY+/FM3VLzH9cYEsbdsoqrvzAKRhUZeRNhAZvB8OitQJ1TBed3yqWtdjzS6wJKBwg=="],
 
@@ -60,7 +60,7 @@
 
     "events": ["events@3.3.0", "", {}, "sha512-mQw+2fkQbALzQ7V0MY0IqdnXNOeTtP4r0lN9z7AAawCXgqea7bDii20AYrIBrFd/Hx0M2Ocz6S111CaFkUcb0Q=="],
 
-    "fake-indexeddb": ["fake-indexeddb@6.2.8", "", {}, "sha512-mpVW/HLUqwKXJ6F/s0hMgdK1eQfM4ncTHDioNGHWL0WKV3VcZCoZq1NKgboBbAge07aRCO7L48yziKssL59XEQ=="],
+    "fake-indexeddb": ["fake-indexeddb@6.2.9", "", {}, "sha512-riYRHgdGy2MzV5yqahreP5RmPUFNSQqQvJo1NfJri+p3OjBE9x1wF4xx1Ibvr47AZEjHOsBUVSLl5ihaGkmEWg=="],
 
     "fast-copy": ["fast-copy@4.1.2", "", {}, "sha512-DUHggaYcouhy5I1LacDJ+JDSqGlumVJP2EAi5Nwt1pWPeLpSvIjkrY+x4fsoI1/+GlTyq+DM9zdgWCFSfqNODA=="],
 
@@ -76,7 +76,7 @@
 
     "matrix-events-sdk": ["matrix-events-sdk@0.0.1", "", {}, "sha512-1QEOsXO+bhyCroIe2/A5OwaxHvBm7EsSQ46DEDn8RBIfQwN5HWBpFvyWWR4QY0KHPPnnJdI99wgRiAl7Ad5qaA=="],
 
-    "matrix-js-sdk": ["matrix-js-sdk@45.1.0", "", { "dependencies": { "@babel/runtime": "^8.0.7", "@matrix-org/matrix-sdk-crypto-wasm": "18.9.2", "another-json": "^0.2.0", "bs58": "^6.0.0", "content-type": "^3.1.1", "loglevel": "^1.9.2", "matrix-events-sdk": "0.0.1", "matrix-widget-api": "^1.20.0", "p-retry": "^8.0.1", "re2js": "^2.8.6", "sdp-transform": "^3.0.0", "unhomoglyph": "^1.0.6" } }, "sha512-uv/vwk/cutrhVSnYZ9pNCxwfcME/+eDfDmWE5VqrzGLMAdw4j7aeBXBXBzRA9pzHheU8DSTUrNTFqvL1OmkktA=="],
+    "matrix-js-sdk": ["matrix-js-sdk@45.4.0", "", { "dependencies": { "@babel/runtime": "^8.0.7", "@matrix-org/matrix-sdk-crypto-wasm": "19.3.1", "another-json": "^0.2.0", "bs58": "^6.0.0", "content-type": "^3.1.1", "loglevel": "^1.9.2", "matrix-events-sdk": "0.0.1", "matrix-widget-api": "^1.20.0", "p-retry": "^9.0.0", "re2js": "^2.8.6", "sdp-transform": "^3.0.0", "unhomoglyph": "^1.0.6" } }, "sha512-gwOHtDC8jMfxj/aHxYXwMhEO8mY7gDsOYrQwf+z7872W6/rMwgHgvsNygA+oFqTkhrKe/8aJWJ49hshScht59w=="],
 
     "matrix-widget-api": ["matrix-widget-api@1.20.0", "", { "dependencies": { "@types/events": "^3.0.0", "events": "^3.2.0" } }, "sha512-qwFP37rgns7mPesM5/vvZgknzb+kvyRB5BISv5sCuBxsGMceMr+Kogf7OkjRxBXdMCPBFuf6gIuYRe5S+lpzQw=="],
 
@@ -86,7 +86,7 @@
 
     "once": ["once@1.4.0", "", { "dependencies": { "wrappy": "1" } }, "sha512-lNaJgI+2Q5URQBkccEKHTQOPaXdUxnZZElQTZY0MFUAuaEqe1E+Nyvgdz/aIyNi6Z9MzO5dv1H8n58/GELp3+w=="],
 
-    "p-retry": ["p-retry@8.0.1", "", { "dependencies": { "is-network-error": "^1.3.0" } }, "sha512-NAigyu8hfvJe7MsS18mnc4is0MZtau3QMdBklaJKK23oBQb6occO3UPM3vHmTckW8KhfyjMZaUOqdTFEYliHgg=="],
+    "p-retry": ["p-retry@9.0.0", "", { "dependencies": { "is-network-error": "^1.3.2" } }, "sha512-HuEats8gYn/UUYa5uyveyQGv75mQmwdFtuMgnZlS12dj/7bdnJSO6keaTjgcZUhvkANTj5EO3lACUmV3xmgj0Q=="],
 
     "pino": ["pino@9.14.0", "", { "dependencies": { "@pinojs/redact": "^0.4.0", "atomic-sleep": "^1.0.0", "on-exit-leak-free": "^2.1.0", "pino-abstract-transport": "^2.0.0", "pino-std-serializers": "^7.0.0", "process-warning": "^5.0.0", "quick-format-unescaped": "^4.0.3", "real-require": "^0.2.0", "safe-stable-stringify": "^2.3.1", "sonic-boom": "^4.0.1", "thread-stream": "^3.0.0" }, "bin": "bin.js" }, "sha512-8OEwKp5juEvb/MjpIc4hjqfgCNysrS94RIOMXYvpYCdm/jglrKEiAYmiumbmGhCvs+IcInsphYDFwqrjr7398w=="],
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply livekit/node-sdks PR #768 (commit 593b012f) to an installed @livekit/rtc-node 1.2.2.
+"""Apply livekit/node-sdks PR #768 (commit 593b012f) to an installed @livekit/rtc-node 1.2.2-1.2.4.
 
 Patches the shipped build output (dist/e2ee.cjs + type declarations); the
 shipped src/*.ts is not used at runtime and is left alone. Idempotent:
